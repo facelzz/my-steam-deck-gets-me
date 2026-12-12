@@ -81,21 +81,32 @@ def title(fig, t, head, sub):
 
 
 # 1. accuracy on the three test sets ---------------------------------------------------------------------------
+# The Voxpression app writes different text from pass to pass: its row and its point are the mean of the passes.
+VOX_PASSES = ("voxpression-2.2.2-app", "voxpression-2.2.2-app-run2", "voxpression-2.2.2-app-run3-wowclosed")
+
+
+def wer(set_name, run):
+    """Word error rate in percent; of a tuple of runs, the mean."""
+    runs = run if isinstance(run, tuple) else (run,)
+    return sum(scored(set_name, r)["wer"] for r in runs) * 100 / len(runs)
+
+
 SETUPS = [  # label, (lab run, fresh run, real run)
     ("My Steam Deck Gets Me\nParakeet on the GPU + names", ("tc-unified-gpu+fix", "tc-unified-gpu+fix", "ours-parakeet-gpu+fix")),
+    ("The same as a fresh install\nno player names, only its own word list", ("tc-unified-gpu-wowopen+wowterms",) * 3),
     ("Most accurate\nQwen3-ASR 1.7B on the GPU", ("tc-qwen17-gpu-ctx-big", "tc-qwen17-gpu-ctx", "ours-qwen-gpu-names")),
     ("NeMo on the CPU\nbeam search + name boosting", ("nemo-unified-beam4-big", "nemo-unified-beam4-big", "nemo-unified-beam4-names")),
     ("Decktation's model and engine\nParakeet v3, CPU, 21 Nov 2026", ("decktation-exact-v3-q8-cpu",) * 3),
-    ("Voxpression app 2.2.2\nfresh install, 11 Dec 2026", ("voxpression-2.2.2-app",) * 3),
+    ("Voxpression app 2.2.2\nno player names, mean of 3 passes", (VOX_PASSES,) * 3),
     ("Whisper base.en alone\nVoxpression's model, 21 Nov 2026", ("vox-whisper-base-en", "vox-whisper-base-en", "voxpression-base-en")),
 ]
 SETS = [("", "51 lab lines"), ("fresh", "28 fresh lines"), ("real", "14 real dictations")]
 
 
 def chart_accuracy(t, mode):
-    data = [[scored(s, runs[i])["wer"] * 100 for i, (s, _) in enumerate(SETS)] for _, runs in SETUPS]
-    fig, ax = new_fig(t, 8.2, 6.5)
-    fig.subplots_adjust(left=0.33, right=0.97, top=0.82, bottom=0.07)
+    data = [[wer(s, runs[i]) for i, (s, _) in enumerate(SETS)] for _, runs in SETUPS]
+    fig, ax = new_fig(t, 8.2, 7.5)
+    fig.subplots_adjust(left=0.33, right=0.97, top=0.845, bottom=0.06)
     n = len(SETUPS)
     ax.set_ylim(n - 0.5, -0.6)
     ax.set_xlim(0, 36)
@@ -130,7 +141,7 @@ POINTS = [  # run, label, group (0 = ours shipped, 1 = existing tools, 2 = other
     ("nemo-unified-beam4-big", "NeMo + boosting, CPU", 2, (8, 6)),
     ("sh-unified-int8", "sherpa-onnx, no names", 2, (-8, 4)),
     ("decktation-exact-v3-q8-cpu", "Decktation's model and engine", 1, (6, 11)),
-    ("voxpression-2.2.2-app", "Voxpression app 2.2.2*", 1, (8, 2)),
+    (VOX_PASSES, "Voxpression app 2.2.2*", 1, (8, 2)),
     ("vox-whisper-base-en", "Whisper base.en alone (Voxpression 2.2.2's model)*", 1, (8, 0)),
 ]
 GROUPS = ["My Steam Deck Gets Me", "Existing tools", "Other setups tested"]
@@ -155,8 +166,11 @@ def chart_speed(t, mode):
     ax.set_xlabel("Compute time per line (log scale, model loaded)", color=t["text2"], fontsize=9)
     ax.set_ylabel("Word error rate, 28 fresh lines", color=t["text2"], fontsize=9)
     for run, label, g, (dx, dy) in POINTS:
-        s = scored("fresh", run)
-        x, y = s["avg_seconds"], s["wer"] * 100
+        if isinstance(run, tuple):          # the app: mean error of its passes, mean time of the two with WoW running
+            x, y = sum(scored("fresh", r)["avg_seconds"] for r in run[:2]) / 2, wer("fresh", run)
+        else:
+            s = scored("fresh", run)
+            x, y = s["avg_seconds"], s["wer"] * 100
         ax.scatter([x], [y], s=80 if g == 0 else 55, color=t["series"][g], edgecolor=t["surface"],
                    linewidth=2, zorder=4)
         ax.annotate(label, (x, y), xytext=(dx, dy), textcoords="offset points", va="center",
