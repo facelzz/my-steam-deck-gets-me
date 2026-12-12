@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Apply service/namefix.py to existing result files and save them as RUN+fix, so score.py compares.
 
-Usage: python3 lab/namefix_eval.py RUN --names FILE [--set NAME] [-v]
+Usage: python3 lab/namefix_eval.py RUN --names FILE [--set NAME] [--tag fix] [-v]
+  --tag TEXT   saved as RUN+TEXT (default "fix"); "wowterms" = the app as installed, service/wow_terms.txt only
 """
 
 import argparse
@@ -19,6 +20,7 @@ def main():
     p.add_argument("run")
     p.add_argument("--names", required=True)
     p.add_argument("--set", default="")
+    p.add_argument("--tag", default="fix")
     p.add_argument("-v", action="store_true")
     a = p.parse_args()
     rdir = LAB / (f"results-{a.set}" if a.set else "results")
@@ -36,7 +38,7 @@ def main():
         out[k] = fixed
         if changes and a.v:
             print(f"{k}: {changes}   said: {meta[k]['text']}")
-    (rdir / f"{a.run}+fix.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    (rdir / f"{a.run}+{a.tag}.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":

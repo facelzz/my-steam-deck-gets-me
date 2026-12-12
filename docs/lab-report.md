@@ -1,7 +1,8 @@
 # Lab report: accurate local voice dictation for WoW Forever on a Steam Deck
 
 *November 2026. One player, one Steam Deck OLED, its built-in microphone, 93 recorded lines and 77 test runs.
-Updated December 2026: the complete Voxpression app was tested too (section 3.15).*
+Updated December 2026: the complete Voxpression app was tested too, in three passes, and our own tool is also
+scored as a fresh install without player names (section 3.15).*
 
 ## Summary
 
@@ -24,17 +25,19 @@ Word error rate (WER) on the three test sets, lower is better:
 
 | Setup | 51 lab lines | 28 fresh lines | 14 real dictations | Compute per line |
 |---|---|---|---|---|
-| **Shipped:** Parakeet unified-en, GPU (Vulkan) + names correction | **14.2 %** | **9.4 %** | **5.2 %** | **0.3 s** (0.5–0.6 s with WoW running) |
+| **Shipped:** Parakeet unified-en, GPU (Vulkan) + names correction, given the player's names | **14.2 %** | **9.4 %** | **5.2 %** | **0.3 s** (0.5–0.6 s with WoW running) |
+| The same as a fresh install: only the word list it ships with, no player names | 16.6 % | 9.4 % | 6.2 % | same |
 | Most accurate: Qwen3-ASR 1.7B, GPU (Vulkan), names as context | 10.0–10.6 % | 7.4 % | 4.1 % | 1.2–2.7 s |
 | NeMo + Parakeet unified-en, CPU, beam search + name boosting | 13.5 % | 8.4 % | 3.1 % | 2.0 s |
 | Decktation's model and engine (Parakeet v3, transcribe.cpp, CPU; not the plugin; tested 21 Nov 2026) | 20.8 % | 14.9 % | 6.2 % | 1.3 s |
-| Voxpression app 2.2.2, complete app, fresh install (tested 11 Dec 2026) | 28.2 % | 13.9 % | 5.2 % | 2.5 s* |
+| Voxpression app 2.2.2, complete app, no player names learned (mean of 3 passes; tested 11–12 Dec 2026) | 28.7 % | 12.4 % | 5.2 % | 1.7 s (2.4–3.0 s with WoW running) |
 | Whisper base.en alone (the model in Voxpression 2.2.2; tested 21 Nov 2026) | 33.5 % | 20.3 % | 15.5 % | ~1.0 s* |
 
 \* timed with WoW running.
 
-The Voxpression app was a fresh install that had not learned any player names yet; section 3.15 says how it
-was tested.
+The like-for-like pair is our fresh-install row and the Voxpression app: neither knew any player names. Our
+first row was given a list that holds the names said in the lines; in play the tool reads such names from the
+game by itself. Section 3.15 says how the app was tested.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/accuracy-dark.png">
@@ -358,44 +361,67 @@ We compared against two dictation tools for the Deck that the player had install
 
 - **Decktation** (open source) runs Parakeet TDT 0.6B v3, Q8, in transcribe.cpp on the CPU, greedy, without names.
   We tested its **model file in its own engine**, not the plugin itself.
-- **Voxpression** (commercial) uses Whisper base.en (faster-whisper). On top of the model, the app has a WoW
+- **Voxpression** (free to use, closed source) uses Whisper base.en (faster-whisper). On top of the model, the app has a WoW
   prompt, its own WoW word fixes, spoken channel and command words, and it learns player names from the game's
   chat log over time. We tested it twice: first only its model (21 November 2026), then **the complete app,
-  version 2.2.2** (11 December 2026), because the model alone is not what a player gets.
+  version 2.2.2** (11 and 12 December 2026, three passes over the recordings), because the model alone is not
+  what a player gets.
 
 | | WER lab | WER fresh | WER real | Names right (lab, of 56) | False names (lab) | s/line |
 |---|---|---|---|---|---|---|
 | Decktation's model and engine (exact model file; not the plugin; 21 Nov 2026) | 20.8 % | 14.9 % | 6.2 % | 21 | 0 | 1.1–1.4 |
-| Voxpression app 2.2.2, complete app, fresh install (11 Dec 2026) | 28.2 % | 13.9 % | 5.2 % | 16 | 1 | 2.5* |
+| Voxpression app 2.2.2, complete app, no player names learned, mean of 3 passes (11–12 Dec 2026) | 28.7 % | 12.4 % | 5.2 % | 16–18 | 1–2 | 1.7 (2.4–3.0*) |
 | Whisper base.en alone, the model in Voxpression 2.2.2 (21 Nov 2026) | 33.5 % | 20.3 % | 15.5 % | 16 | 0 | ~1.0–1.6* |
 | Our experiment: Whisper base.en alone, given our list of WoW and player names as a hint (21 Nov 2026) | 21.6 % | 13.4 % | – | 43 | 6 | ~1.4* |
-| **Ours (shipped)** | **14.2 %** | **9.4 %** | **5.2 %** | 40 | 1 | **0.3** (0.5–0.6*) |
+| **Ours as a fresh install:** only the word list it ships with, no player names | **16.6 %** | **9.4 %** | **6.2 %** | 34 | 0 | **0.3** (0.5–0.6*) |
+| **Ours (shipped), given a list with the player's names** | **14.2 %** | **9.4 %** | **5.2 %** | 40 | 1 | **0.3** (0.5–0.6*) |
 
 \* measured with WoW running. Ours with WoW running was measured on the same day as the Voxpression app
 (11 December 2026); in play that day, the text was ready about 1.0 s after releasing the button (typical value
 of 129 dictations).
 
+The s/line column is recognition time only (recording in, text out). For the Voxpression app it is the "Local
+transcription time" of its own log; the app shows the text about 0.1 s after that.
+
+The three passes of the Voxpression app (one install, the same recordings):
+
+| Pass | WoW | WER lab | WER fresh | WER real | s/line |
+|---|---|---|---|---|---|
+| 1: 11 Dec, right after installing | running | 28.2 % | 13.9 % | 5.2 % | 2.4 |
+| 2: 11 Dec, at night | running, in play | 28.0 % | 9.9 % | 5.2 % | 3.0 |
+| 3: 12 Dec | closed | 29.8 % | 13.4 % | 5.2 % | 1.7 |
+
+The app's text changed from pass to pass on the same recordings (fresh set: 28, 20 and 27 wrong words of 202),
+so the tables give the mean. Our tool wrote the same text in every run.
+
 **How the complete Voxpression app was tested.** It was installed with its own installer into a sealed copy on
 the same Deck: its own home folder, no network, no access to the controller, the real microphone or the game.
 A pretend microphone played our 93 recordings, a stand-in process took the game's place, push-to-talk was
 pressed through the app's own controller signal, and we recorded the text the app sent. Nothing in the app was
-changed or opened.
+changed or opened. Our own rows come from the lab runner, which gives each recording to the same model, engine
+and names step that our app uses; they were not made by pressing the button.
 
 What to keep in mind when reading its row:
 
-- **It was a fresh install that had learned nothing.** Voxpression learns player names from the chat log; here
-  it had none, while our tool was given a list that includes the player's friends' names. Names are most of the
-  gap on the lab lines (16 against 40 of 56 names right). A Voxpression that has been used for a while would
-  likely do better there. We did not measure that.
+- **It had learned no player names.** Voxpression learns them from the chat log; here it had none. Our shipped
+  row was given a list that includes the names said in the lines, so that row is not a like-for-like
+  comparison with the app. It does show what a player gets in play: our tool reads names from the game by
+  itself (friends, guild, group, quests, bags), while in this test the list was given by hand. The
+  like-for-like row is **ours as a fresh install**: the same model and names
+  step, with only the list of WoW words that ships with the tool. Fresh against fresh, ours is ahead on the
+  fresh lines (9.4 % against 12.4 %) and one word behind on the real dictations (6 against 5 wrong words of
+  97). On the lab lines it is 16.6 % against 28.7 %, but those lines and our word list have the same author.
+  A Voxpression that has been used for a while would likely do better on names. We did not measure that.
 - **The app is much better than its model alone.** On the real dictations its error rate is 5.2 %, the same as
   ours, against 15.5 % for the model alone.
 - **Command words were scored in its favour.** Where the app turned a spoken word into a channel or a command
   ("party …", "invite …"), we counted the word as recognised. In three lines a friend's name was heard as
   "party": the channel changed and the name was lost.
-- **One pass over the recordings,** on small sets: differences of a few points on the fresh and real sets are
-  within noise.
+- **Three passes, small sets.** The app's result on the fresh set moved between 9.9 % and 13.9 % from pass to
+  pass. Differences of a few points on the fresh and real sets are within noise.
 - **Speed:** the app runs its model on two CPU threads at low priority, which protects the game's frame rate
-  but takes about 2.5 s per line with WoW running. By default it then shows a 2–3 s countdown before sending.
+  but takes about 1.7 s per line with WoW closed and 2.4–3.0 s with WoW running (ours: 0.3 s and 0.5–0.6 s on
+  the same recordings). By default it then shows a 2–3 s countdown before sending.
 
 **A correction we made along the way:** we first compared against Parakeet v3 run through sherpa-onnx (int8),
 which scored 30.6 %, and concluded our setup made "a third of Decktation's errors". The player's experience
@@ -440,7 +466,7 @@ silence check run in parallel instead of before) brought ours to about 1.0–1.2
 - **The lab set was used for tuning;** the fresh and real-use sets are the fairer measures.
 - **Timings are indicative:** some runs had background load.
 - **Decktation was compared by its model and engine,** not as the plugin. **Voxpression was run as the
-  complete app,** once, on a fresh install that had not learned any player names.
+  complete app,** three times, without any player names learned.
 
 ## 6. Reproducing
 

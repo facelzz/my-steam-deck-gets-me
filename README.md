@@ -63,16 +63,17 @@ The installer sets up the SteamOS companion and the in-game addon. It also offer
 
 ## Test results
 
-We tested six speech models and five engines across **93 WoW chat recordings** from one player using the built-in mic on a Steam Deck OLED. We compared Decktation’s model and engine, and Voxpression twice: as the complete app (version 2.2.2, a fresh install that had not learned any player names yet) and as its Whisper model alone.
+We tested six speech models and five engines across **93 WoW chat recordings** from one player using the built-in mic on a Steam Deck OLED. We compared Decktation’s model and engine, and Voxpression twice: as the complete app (version 2.2.2, three passes, no player names learned) and as its Whisper model alone.
 
 | Transcription setup | 51 lab lines | 28 fresh lines | 14 in-game dictations |
 | --- | ---: | ---: | ---: |
-| **My Steam Deck Gets Me** | **14.2%** | **9.4%** | **5.2%** |
+| **My Steam Deck Gets Me**, given the player’s names | **14.2%** | **9.4%** | **5.2%** |
+| My Steam Deck Gets Me as a fresh install (no player names) | 16.6% | 9.4% | 6.2% |
 | Decktation’s model and engine (tested 21 Nov 2026) | 20.8% | 14.9% | 6.2% |
-| Voxpression app 2.2.2, fresh install (tested 11 Dec 2026) | 28.2% | 13.9% | 5.2% |
+| Voxpression app 2.2.2, no player names learned (mean of 3 passes; tested 11–12 Dec 2026) | 28.7% | 12.4% | 5.2% |
 | Whisper base.en alone (the model in Voxpression 2.2.2; tested 21 Nov 2026) | 33.5% | 20.3% | 15.5% |
 
-The table shows **word error rate**. Lower is better. We tuned on the lab lines and saved the fresh lines for a separate check. On those 28 fresh lines, our setup had **37% lower word error rate** than Decktation’s setup. The gap was smaller on the 14 in-game dictations, where the Voxpression app scored the same as ours. Voxpression learns player names over time, so an install that has been used for a while would likely do better on lines with names than this fresh one.
+The table shows **word error rate**. Lower is better. We tuned on the lab lines and saved the fresh lines for a separate check. On those 28 fresh lines, our setup had **37% lower word error rate** than Decktation’s setup. Against the Voxpression app, the fair pair is the two fresh installs, where neither knows any player names: ours was ahead on the fresh lines (9.4% against 12.4%) and one word behind on the 14 in-game dictations (6.2% against 5.2%). Our first row knows the player’s names, as the tool does in play once it has read your friends, guild, group, quests and bags from the game (in this test the list was given by hand). Voxpression learns player names over time too; that was not measured.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/accuracy-dark.png">
