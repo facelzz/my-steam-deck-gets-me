@@ -1,7 +1,7 @@
 -- WowVoice: the in-game side of the wowvoice dictation tool (~/my-steam-deck-gets-me/service/wowvoice.py).
 --
 -- Who does what:
---   the TOOL reads R4 and the right stick from the controller, transcribes, and presses keys:
+--   the TOOL reads the talk button (R4 unless chosen otherwise) and the right stick, transcribes, and presses keys:
 --     signals (keys that type nothing) and the dictated text itself.
 --   this ADDON decides what the ring contains (channels, names, commands: only WoW knows them), draws it,
 --     and owns the DICTATION BOX: the text goes into our own edit box and we send it with SendChatMessage
@@ -17,12 +17,14 @@
 --           Ctrl+Shift+F1  ring open     F2 ring close   F3 pick the highlighted slot
 --           Ctrl+Shift+F4  open the box (already open: the tool adds to its text)  F5 start the countdown
 --           Ctrl+Shift+F6  send the box (no-op if it's closed)   F7 correction (stop the countdown)
--- The ring's top slots must match service/ring.py (TOP).
+-- The wheel's menus (topEntries / subEntries) must match service/ring.py (TOP / MENUS).
 
-local VERSION = "0.6.6"
+local VERSION = "0.7.0"
 local DEFAULTS = { countdown = 2.0, mode = "countdown", channel = { type = "SAY", sector = 1 }, whispers = {}, recent = {},
-                   pos = "right", button = "R4" }
-local TOP = { "Say", "Party", "Guild", "Whisper", "Friends", "Recent", "World", "Options" }  -- = service/ring.py
+                   pos = "right" }
+-- The talk button, for the hints (Setup.lua, written by the app). No new locals: this file is near Lua's 200 limit.
+WowVoiceSetup = type(WowVoiceSetup) == "table" and WowVoiceSetup or {}
+if not ({ L4 = 1, R4 = 1, L5 = 1, R5 = 1 })[WowVoiceSetup.button or ""] then WowVoiceSetup.button = "R4" end
 local SUB_SLOTS = 8
 local OPTIONS = { { "2 s", "countdown", 2 }, { "3 s", "countdown", 3 }, { "5 s", "countdown", 5 },
                   { "Wait for me", "wait" }, { "Send immediately", "immediate" } }
@@ -43,16 +45,57 @@ local function say(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffMy Steam Deck G
 local function note(msg)                       -- diagnostic log: WowVoiceDB.log (saved on /reload)
   if not DB then return end
   DB.log = DB.log or {}
+  if msg:find("^LUA ") or msg:find("^WoW showed") or msg:find("^ADDON_ACTION") then
+    -- Trouble that repeats on every screen frame must not push everything else out of the log (2026-12-11: 2000
+    -- lines in 11 s, and what started it was gone). The first 5 of a kind in full, then every 1000th with the count.
+    DB.logSeen = DB.logSeen or {}
+    local kind = msg:sub(1, 120)
+    local n = (DB.logSeen[kind] or 0) + 1
+    DB.logSeen[kind] = n
+    if n > 5 then
+      if n % 1000 ~= 0 then return end
+      msg = msg:sub(1, 160) .. " ... (" .. n .. " times)"
+    end
+  end
   table.insert(DB.log, date("%H:%M:%S") .. string.format(".%03d ", (GetTime() % 1) * 1000) .. msg)
   while #DB.log > 2000 do table.remove(DB.log, 1) end    -- a whole evening (400 lines lost the 2026-12-07 case)
 end
 
-do -- record every Lua error, then pass it on as usual
-  local orig = geterrorhandler()
-  seterrorhandler(function(msg, ...)
-    note("LUA ERROR: " .. tostring(msg) .. " | " .. (debugstack(2, 6, 0) or ""):gsub("\n", " / "))
-    return orig(msg, ...)
-  end)
+-- Record Lua errors (anybody's: they explain most "it stopped working" reports). NEVER with seterrorhandler: up to
+-- v0.6.8 this addon put its own function in front of the game's error handler and then called the game's. So after
+-- ANY addon's error the game's error code ran as OUR code: its error window opened (when errors are shown) and
+-- registered with the game's controller focus (ScriptErrorsFrame:OnShow -> FrameControlsManager:FrameShown), which
+-- marked the controller's focus and button state as touched by this addon. In the next fight WoW then refused its
+-- own controller code everything ("interface action failed" twice per screen frame, the buff frame failing each
+-- frame, the radial menu and the interact button blocked), named this addon and offered to disable it (2026-12-11
+-- 18:54). Now we only LISTEN: a secure hook on the game's own error window (hooksecurefunc runs us after it, apart
+-- from the game's code), and nothing if that window does not exist.
+do
+  local busy
+  local function seen(_, msg, kind, stack)
+    if busy then return end                               -- (an error in here must not come back in here)
+    busy = true
+    pcall(function()
+      if issecretvalue and (issecretvalue(msg) or issecretvalue(stack)) then   -- a fight's hidden values: not ours to read
+        note("LUA ERROR: (text hidden by the game in a fight)")
+        return
+      end
+      note((kind == 1 and "LUA WARNING: " or "LUA ERROR: ") .. tostring(msg) .. " | "
+           .. tostring(stack or ""):sub(1, 900):gsub("\n", " / "))
+    end)
+    busy = false
+  end
+  local function listen()
+    if ScriptErrorsFrame and ScriptErrorsFrame.DisplayMessageInternal then
+      hooksecurefunc(ScriptErrorsFrame, "DisplayMessageInternal", seen)
+      return true
+    end
+  end
+  if not listen() then                                    -- (the game's error window loads before addons; if not, at login)
+    local wait = CreateFrame("Frame")
+    wait:RegisterEvent("PLAYER_LOGIN")
+    wait:SetScript("OnEvent", function(self) self:UnregisterAllEvents(); listen() end)
+  end
 end
 
 ------------------------------------------------------------------ channels and people
@@ -210,7 +253,7 @@ end
 local function targetName() return UnitExists("target") and UnitIsPlayer("target") and UnitName("target") end
 
 local COMMANDS = {   -- run inside the tool's key press (a hardware event)
-  { "Reload UI", function() ReloadUI() end },
+  { "Refresh context", function() ReloadUI() end },    -- (was "Reload UI" here and "Refresh context" in Options)
   { "Invite target", function()
       local n = targetName()
       if not n then say("no player targeted") return end
@@ -224,6 +267,21 @@ local COMMANDS = {   -- run inside the tool's key press (a hardware event)
   { "Roll", function() RandomRoll(1, 100) end },
   { "Ready check", function() DoReadyCheck() end },
   { "Leave group", function() if C_PartyInfo and C_PartyInfo.LeaveParty then C_PartyInfo.LeaveParty() else LeaveParty() end end },
+  news = function()                                    -- Options > What's new
+    if not WowVoiceNews.show() then say("no list of changes in this version")
+    elseif InCombatLockdown() then say("What's new opens when the fight ends.") end
+  end,
+  -- Commands > Emotes: { label, the game's own name for it } (the game's chat menu and its own controller wheel
+  -- play them the same way; the game may refuse one, e.g. in a boss fight)
+  emotes = { { "Wave", "WAVE" }, { "Thank", "THANK" }, { "Cheer", "CHEER" }, { "Dance", "DANCE" }, { "Laugh", "LAUGH" },
+             { "Sorry", "APOLOGIZE" }, { "Bye", "BYE" } },
+  emote = function(name)
+    local ok, res = pcall(function()
+      if C_ChatInfo and C_ChatInfo.PerformEmote then return C_ChatInfo.PerformEmote(name) end
+      return DoEmote(name)
+    end)
+    note("emote " .. name .. ": " .. (ok and "asked" or ("failed: " .. tostring(res))))
+  end,
 }
 
 ------------------------------------------------------------------ the dictation box
@@ -662,7 +720,7 @@ corrSentence:SetPoint("RIGHT", -12, 0)
 corrSentence:SetJustifyH("LEFT")
 local corrHint = corr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 corrHint:SetPoint("BOTTOMLEFT", 12, 10)
-corrHint:SetText("|cffd8c69a<- -> word   ·   up/down: choice   ·   hold R4: say it again   ·   A: done   ·   B: undo|r")
+corrHint:SetText("|cffd8c69a<- -> word   ·   up/down: choice   ·   hold " .. WowVoiceSetup.button .. ": say it again   ·   A: done   ·   B: undo|r")
 
 local words, original, sel, choice, altCache = {}, nil, 1, {}, {}
 
@@ -892,7 +950,7 @@ local hubTex = layer("hub", "ARTWORK", 3)
 -- The right stick: WoW's own gamepad icon (part of the game, nothing to ship). R4 isn't in WoW's sets
 -- (it doesn't know the Deck's back buttons), so R4 is our own badge (Media/glyph_r4).
 -- The right stick "move it": our own icon (Media/stick_base + stick_cap); the cap glides left and right.
--- (WoW's gamepad-xbox1-stick-r3 shows a stick PRESS, not a move.) R4 is our own badge too (Media/glyph_r4).
+-- (WoW's gamepad-xbox1-stick-r3 shows a stick PRESS, not a move.) The talk button is our own badge (Media/glyph_r4, ...).
 local function sway(tex, amount)                       -- loop: centre -> right -> left -> centre
   local ag = tex:CreateAnimationGroup()
   local steps = { { amount, 0.35 }, { -2 * amount, 0.7 }, { amount, 0.35 } }
@@ -929,8 +987,8 @@ for r = 1, 2 do
     row.a:SetText("Use"); row.b:SetText("to aim and release to choose")
   else
     row.icon = row:CreateTexture(nil, "OVERLAY")
-    row.icon:SetTexture(MEDIA .. "glyph_r4")
-    row.a:SetText("Hold"); row.b:SetText("until you're done talking, then release.")
+    row.icon:SetTexture(MEDIA .. "glyph_" .. WowVoiceSetup.button:lower())
+    row.a:SetText("Press"); row.b:SetText("to close, or hold it to talk")
   end
   for _, fs in ipairs({ row.a, row.b }) do fs:SetTextColor(0.93, 0.84, 0.63); fs:SetShadowOffset(1, -1) end
   hintRows[r] = row
@@ -1039,10 +1097,32 @@ local function layout()
 end
 
 local level, entries, highlight = "top", {}, nil       -- entries[i] = { label, value, kind, disabled, icon } or false
-local SECTOR = { Whisper = 4, Friends = 5, Recent = 6, World = 7 }
+-- the top slot a destination lives under (the green "active" wedge), by its kind of chat
+local SECTOR = { SAY = 1, PARTY = 2, RAID = 2, RAID_WARNING = 2, BATTLEGROUND = 2, INSTANCE_CHAT = 2, GUILD = 3,
+                 OFFICER = 3, WHISPER = 4, BN_WHISPER = 4, YELL = 5, CHANNEL = 7 }
 
-local ICON = { Say = "say", Party = "party", Raid = "raid", Battleground = "battleground", Guild = "guild",
-               Whisper = "whisper", Friends = "friends", Recent = "recent", World = "world", Options = "options" }
+-- The wheel's menus (= service/ring.py MENUS): top > Players > Whisper / Friends / Recent; top > Commands > Emotes;
+-- top > World; top > Options > SendWhen / TalkButton. parent = where Back goes, title = the name shown in the hub.
+-- In a fight the wheel shows the lists as they were when the fight started: WoW's secure side (the fight route)
+-- knows only those (wheelSync.sync writes them into it out of a fight), and both must agree on what a slot holds.
+-- wheelSync: frozen (lists per level), tookFocus, attr (what secRing holds), sync() and pick() (fight route, below)
+local wheelSync = { frozen = {}, tookFocus = false, attr = {},
+                    levels = { "top", "Players", "Whisper", "Friends", "Recent", "World", "Commands", "Emotes",
+                               "Options", "SendWhen", "TalkButton" },
+                    parent = { Whisper = "Players", Friends = "Players", Recent = "Players", Emotes = "Commands",
+                               SendWhen = "Options", TalkButton = "Options" },   -- every other menu: the top wheel
+                    title = { Recent = "Recent People", World = "World Chats", SendWhen = "When to send",
+                              TalkButton = "Talk button" },
+                    -- pictures added with these menus. WoW finds new files only when it starts, and reads the TOC
+                    -- only then too: until its "X-Icons: 2" is seen, the nearest older picture is shown.
+                    spare = { yell = "say", players = "friends", emotes = "commands", news = "commands" } }
+do
+  local get = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
+  local ok, v = pcall(function() return get("MySteamDeckGetsMe", "X-Icons") end)
+  if ok and v == "2" then wheelSync.spare = {} end
+end
+
+local ctxState = { outdated = false }                  -- voice context (see "voice context" below)
 
 local function topEntries()
   local e = {}
@@ -1051,26 +1131,42 @@ local function topEntries()
   elseif IsInRaid() then e[2] = { "Raid", { type = "RAID" }, "channel", false, "raid" }
   else e[2] = { "Party", { type = "PARTY" }, "channel", not inGroup(), "party" } end
   e[3] = { "Guild", { type = "GUILD" }, "channel", not IsInGuild(), "guild" }
-  e[4] = { "Whisper", "Whisper", "sub", false, "whisper" }
-  e[5] = { "Friends", "Friends", "sub", false, "friends" }
-  e[6] = { "Recent\nPeople", "Recent", "sub", false, "recent" }
+  e[4] = { "Players", "Players", "sub", false, "players" }
+  e[5] = { "Yell", { type = "YELL" }, "channel", false, "yell" }
+  e[6] = { ctxState.outdated and "|cffffa040Commands|r" or "Commands", "Commands", "sub", false, "commands" }
   e[7] = { "World\nChats", "World", "sub", false, "world" }
   e[8] = { "Options", "Options", "sub", false, "options" }
   return e
 end
 
-local ctxState = { outdated = false }                  -- voice context (see "voice context" below)
-
 local function subEntries(name)
   local e = {}
-  if name == "Options" then
+  if name == "Players" then
+    e[1] = { "Whisper", "Whisper", "sub", false, "whisper" }
+    e[2] = { "Friends", "Friends", "sub", false, "friends" }
+    e[3] = { "Recent\nPeople", "Recent", "sub", false, "recent" }
+  elseif name == "Options" then
+    local now = "?"
+    for _, o in ipairs(OPTIONS) do
+      if DB.mode == o[2] and (o[2] ~= "countdown" or DB.countdown == o[3]) then now = o[1] end
+    end
+    e[1] = { "When to send\n|cffb0a890(" .. now .. ")|r", "SendWhen", "sub", false, "clock" }
+    e[2] = { "Talk button\n|cffb0a890(" .. WowVoiceSetup.button .. ")|r", "TalkButton", "sub", false, "options" }
+    e[3] = { "What's new", COMMANDS.news, "command", false, "news" }
+  elseif name == "SendWhen" then
     for i, o in ipairs(OPTIONS) do e[i] = { o[1], o, "option", false, "clock" } end
-    e[6] = { (ctxState.outdated and "|cffffa040Refresh context|r" or "Refresh context")
-             .. "\n|cffb0a890(reloads your UI)|r",
-             function() ReloadUI() end, "command", false, "commands" }   -- saves the context for the tool
-    e[7] = { "Commands", "Commands", "sub", false, "commands" }   -- W, next to Back (NW)
   elseif name == "Commands" then
-    for i, c in ipairs(COMMANDS) do if i <= 7 then e[i] = { c[1], c[2], "command", false, "commands" } end end
+    for i, c in ipairs(COMMANDS) do if i <= 6 then e[i] = { c[1], c[2], "command", false, "commands" } end end
+    e[1][1] = (ctxState.outdated and "|cffffa040Refresh context|r" or "Refresh context")   -- saves the context for
+              .. "\n|cffb0a890(reloads your UI)|r"                                        -- the tool
+    e[7] = { "Emotes", "Emotes", "sub", false, "emotes" }                                 -- W, next to Back
+  elseif name == "Emotes" then
+    for i, m in ipairs(COMMANDS.emotes) do if i <= 7 then e[i] = { m[1], m[2], "emote", false, "emotes" } end end
+  elseif name == "TalkButton" then                      -- = service/ring.py BUTTON_SLOTS: left buttons on the left
+    for i, b in pairs({ [3] = "R4", [4] = "R5", [6] = "L5", [7] = "L4" }) do
+      local busy = type(WowVoiceSetup.steam) == "table" and WowVoiceSetup.steam[b]
+      e[i] = { b .. (busy and "\n|cffffa040also used in Steam|r" or ""), b, "button", false, "options" }
+    end
   else
     local list = {}
     if name == "Whisper" then list = whisperList()
@@ -1093,11 +1189,15 @@ end
 local function isSelected(i, e)
   if not e then return false end
   local ch = DB.channel
-  if level == "top" then return ch and ch.sector == i end
+  if level == "top" then return ch and SECTOR[ch.type] == i end
+  if level == "Players" then                            -- the list the person was picked from (else: Whisper)
+    return ch and (ch.type == "WHISPER" or ch.type == "BN_WHISPER") and (ch.sub or "Whisper") == e[2]
+  end
   if e[3] == "option" then
     local o = e[2]
     return DB.mode == o[2] and (o[2] ~= "countdown" or DB.countdown == o[3])
   end
+  if e[3] == "button" then return WowVoiceSetup.button == e[2] end
   return e[3] == "channel" and sameChannel(e[2], ch)
 end
 
@@ -1110,7 +1210,8 @@ local function draw()
     if active then activeSlot = i end
     if e then
       local label = e[1]
-      s.icon:SetTexture(MEDIA .. "icon_" .. (e[5] or "person"))
+      local pic = e[5] or "person"
+      s.icon:SetTexture(MEDIA .. (e[3] == "button" and ("glyph_" .. e[2]:lower()) or ("icon_" .. (wheelSync.spare[pic] or pic))))
       s.icon:SetDesaturated(e[4] and true or false)
       s.icon:SetAlpha(e[4] and 0.45 or 1)
       s.text:SetText(label)
@@ -1139,20 +1240,29 @@ local function draw()
   else
     selTex:Hide(); line:Hide()
   end
-  title:SetText(level == "top" and "" or (level == "Recent" and "Recent People" or level == "World" and "World Chats" or level))
+  title:SetText(level == "top" and "" or (wheelSync.title[level] or level))
 end
 
--- In a fight the wheel shows the lists as they were when the fight started: WoW's secure side (the fight route)
--- knows only those (wheelSync.sync writes them into it out of a fight), and both must agree on what a slot holds.
--- wheelSync: frozen (lists per level), tookFocus, attr (what secRing holds), sync() and pick() (fight route, below)
-local wheelSync = { frozen = {}, tookFocus = false, attr = {},
-                    levels = { "top", "Whisper", "Friends", "Recent", "World", "Options", "Commands" } }
-local function ringEntries(lv)
+local function ringEntries(lv)                         -- (in a fight: the lists from before it, see wheelSync)
   if InCombatLockdown() and wheelSync.frozen[lv] then return wheelSync.frozen[lv] end
   return lv == "top" and topEntries() or subEntries(lv)
 end
 
 local function flash(msg) end                          -- (the status line sat on top of the card: removed)
+
+-- The talk button was picked in the wheel (Options > Talk button). The app switches on the same pick (it reads the
+-- controller, and it writes Setup.lua for the next load); here only what the hints show changes. Steam is not
+-- touched: if the button also does something in Steam's controller layout (the app read that into
+-- WowVoiceSetup.steam), the player is told, once, after the button is set.
+function wheelSync.button(b)
+  WowVoiceSetup.button = b
+  hintRows[2].icon:SetTexture(MEDIA .. "glyph_" .. b:lower())
+  corrHint:SetText("|cffd8c69a<- -> word   ·   up/down: choice   ·   hold " .. b .. ": say it again   ·   A: done   ·   B: undo|r")
+  local busy = type(WowVoiceSetup.steam) == "table" and WowVoiceSetup.steam[b]
+  say("talk button: |cffffd100" .. b .. "|r" .. (busy and (". |cffffa040In Steam, " .. b .. " also " .. tostring(busy)
+      .. ". Both happen until you clear it in Steam's controller settings.|r") or ""))
+  note("talk button -> " .. b .. (busy and (" (in Steam it also " .. tostring(busy) .. ")") or ""))
+end
 
 local function openRing()
   note(string.format("ring: IsInGroup=%s members=%s party1=%s raid=%s guild=%s", tostring(IsInGroup and IsInGroup()),
@@ -1176,6 +1286,136 @@ local function closeRing()
   end
 end
 
+------------------------------------------------------------------ the camera stands still while the wheel is open
+-- The right stick aims on the wheel, and by itself it also turns the camera. Until now only a Steam setting on the talk
+-- button stopped that (a "mode shift": while the button is held the game gets no right stick at all). Here the addon
+-- does it, so the wheel no longer needs that setting. With the setting still on, the game hears no right stick and
+-- nothing here acts: the two live side by side.
+-- Two frames hear the sticks while the wheel is open (tried with lab/WowVoiceCamTest on 2026-12-11, in and out of a
+-- fight: no camera signal reached the game, walking went on):
+--   listener: hears every stick and hands it on to the game (SetPropagateKeyboardInput; WoW takes that switch out of
+--             a fight only, so it is set once at login);
+--   blocker:  above it; it takes what it is told of, and is up for a moment only.
+-- In one frame of the screen WoW tells "Left" and "Right" (the sticks that moved), then "Movement" and "Camera" (what
+-- it does with them). The blocker goes up after "Right" and comes down after "Camera", but it is never up over a
+-- "Movement" that WoW acts on: WoW needs the walking stick in every frame, or the character stops at once.
+-- After the wheel closes the frames stay until the right stick is back in the middle (1.5 s at most): its way back
+-- would turn the camera too. `/mydeck camhold off` turns all of this off. The state lives in wheelSync.cam, and the
+-- code in a function of its own (the main chunk's 200-locals limit).
+-- The wheel stays open with no button held (a double press opens it; the app closes it after a pick, on B, on a press
+-- of the talk button, or after 5 s of nothing). Should the app never say "close" (it stopped, or WoW was not in
+-- front), the wheel closes itself LEFT_OPEN seconds after the app's last signal and the last aiming: with the wheel
+-- up, the camera's stick would stay ours.
+wheelSync.cam = (function()
+  local cam = { kept = 0, leaked = 0, walked = 0, stolen = 0 }
+  local REST, PUSHED = 0.01, 0.04        -- squares: a tenth of the way (right stick at rest), a fifth (left stick walks)
+  local LEFT_OPEN = 15
+  local listener, blocker
+
+  local function stop()
+    cam.on, cam.closing = false, nil
+    if listener then listener:Hide() end
+    if blocker then blocker:Hide() end
+    if cam.kept + cam.leaked > 0 then
+      note(string.format("camera hold: camera blocked %d, leaked %d; walking passed %d, blocked %d",
+                         cam.kept, cam.leaked, cam.walked, cam.stolen))
+    end
+    cam.kept, cam.leaked, cam.walked, cam.stolen = 0, 0, 0, 0
+  end
+  cam.stop = stop
+
+  local function heard(onBlocker, name, x, y)           -- WoW told one of the two frames of a stick
+    if not cam.on then return end
+    local now = GetTime()
+    if now ~= cam.t then cam.t, cam.camNext, cam.walkNext = now, false, false end   -- a new frame of the screen
+    x, y = tonumber(x) or 0, tonumber(y) or 0
+    local far = x * x + y * y
+    if name == "Right" then
+      cam.right, cam.camNext = far, true
+      if far > REST then cam.aimed = now end
+      if cam.closing and far <= REST then return stop() end   -- back in the middle: this frame's "Camera" is WoW's again
+    elseif name == "Left" then
+      cam.walkNext = cam.walks or far > PUSHED          -- WoW walks, or will: its word must pass
+    elseif name == "Camera" then
+      cam.camNext = false
+      if onBlocker then cam.kept = cam.kept + 1 elseif far > REST then cam.leaked = cam.leaked + 1 end
+    elseif name == "Movement" then
+      cam.walkNext = false
+      if onBlocker then cam.stolen = cam.stolen + 1 else cam.walked = cam.walked + 1; cam.walks = far > PUSHED end
+    else
+      return                                            -- Gyro, Pad, Look, Cursor: not ours
+    end
+    local up = cam.camNext and not cam.walkNext or false
+    if up ~= blocker:IsShown() then blocker:SetShown(up) end
+  end
+
+  local function stickFrame(name, strata, onBlocker)    -- made at load: a frame that hears the controller is made early
+    local f = CreateFrame("Frame", name, UIParent)
+    f:SetAllPoints(UIParent)
+    f:SetFrameStrata(strata)
+    f:EnableMouse(false)
+    f:Hide()
+    if not f.EnableGamePadStick then return nil end
+    f:EnableGamePadStick(true)
+    f:SetScript("OnGamePadStick", function(_, stick, x, y)
+      local ok, err = pcall(heard, onBlocker, stick, x, y)
+      if not ok then                                    -- a fault would come at every move of a stick: the sticks are
+        cam.broken = true                               -- WoW's again, for good
+        stop()
+        note("camera hold: error, turned off: " .. tostring(err))
+      end
+    end)
+    return f
+  end
+  listener = stickFrame("WowVoiceCamListener", "BACKGROUND", false)
+  blocker = stickFrame("WowVoiceCamBlocker", "TOOLTIP", true)
+  if not listener or not blocker then cam.broken = true end   -- (a game without stick frames: as before, Steam's setting)
+
+  local function setSwitch()                            -- the listener hands the sticks on: WoW refuses this in a fight
+    if cam.broken or cam.passes == true then return end
+    if InCombatLockdown() then cam.wait = true return end
+    cam.wait = nil
+    local ok = pcall(listener.SetPropagateKeyboardInput, listener, true)
+    local okRead, now = pcall(listener.GetPropagateKeyboardInput, listener)
+    cam.passes = ok and okRead and now == true          -- not true: the listener would keep both sticks, so it is never shown
+    note("camera hold: the listener hands the sticks on = " .. tostring(cam.passes))
+  end
+
+  ring:HookScript("OnShow", function()
+    cam.shown = GetTime()
+    if not cam.watch then
+      cam.watch = C_Timer.NewTicker(1, function()
+        if GetTime() - math.max(cam.shown, cam.aimed or 0, wheelSync.seen or 0) > LEFT_OPEN then
+          note("wheel: left open for " .. LEFT_OPEN .. " s with no signal: closed")
+          closeRing()
+        end
+      end)
+    end
+    if cam.broken or cam.passes ~= true or (DB and DB.camHold == false) then return end
+    cam.closing = nil
+    if not cam.on then
+      cam.on, cam.walks, cam.right = true, nil, nil
+      listener:Show()
+    end
+  end)
+  ring:HookScript("OnHide", function()
+    if cam.watch then cam.watch:Cancel(); cam.watch = nil end
+    if not cam.on then return end
+    if (cam.right or 0) <= REST then return stop() end
+    local mine = GetTime()                              -- the stick is still out: wait for its way back
+    cam.closing = mine
+    C_Timer.After(1.5, function() if cam.closing == mine then stop() end end)
+  end)
+
+  local ev = CreateFrame("Frame")
+  ev:RegisterEvent("PLAYER_LOGIN")
+  ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+  ev:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_LOGIN" or cam.wait then setSwitch() end
+  end)
+  return cam
+end)()
+
 local function highlightSlot(i)
   if not ring:IsShown() or i > 8 then return end
   if i ~= highlight then highlight = i; draw() end
@@ -1187,19 +1427,21 @@ local function pick()                                  -- the tool picked the hi
   highlightIndex = highlight
   local e = entries[highlight]
   highlight = nil
-  if not e then                                        -- empty slot: nothing changes, the default stays
+  if not e then                                        -- empty slot: nothing changes, the default stays (in the
+                                                       -- menus the app knows by heart the wheel stays open too:
+                                                       -- service/ring.py EMPTY; it can't see how long a list is)
     flash("|cffff8060nobody there|r  ·  still: " .. channelLabel(DB.channel))
     draw()
     return
   end
   note("pick " .. level .. ": " .. tostring(e[1]))
   if e[3] == "back" then
-    level = level == "Commands" and "Options" or "top"
+    level = wheelSync.parent[level] or "top"
     entries = ringEntries(level)
     flash("")
     draw()
   elseif e[3] == "sub" then
-    if e[2] == "Friends" then requestFriends() end
+    if e[2] == "Friends" or e[2] == "Players" then requestFriends() end
     level, entries = e[2], ringEntries(e[2])
     local empty = true
     for i = 1, 7 do if entries[i] then empty = false end end
@@ -1208,7 +1450,8 @@ local function pick()                                  -- the tool picked the hi
   elseif e[3] == "channel" then
     local ch = {}
     for k, v in pairs(e[2]) do ch[k] = v end
-    ch.sector = level == "top" and highlightIndex or SECTOR[level]
+    ch.sector = SECTOR[ch.type]
+    if wheelSync.parent[level] == "Players" then ch.sub = level end   -- Whisper / Friends / Recent: marked in Players
     DB.channel = ch                                    -- the pick is the new default (disabled ones too:
     flash("Now: " .. channelLabel(ch))                  -- WoW then says why it can't send)
     if box:IsShown() and not combatShown then setBoxChannel(ch); fitBox() end   -- a waiting text goes there too
@@ -1218,6 +1461,10 @@ local function pick()                                  -- the tool picked the hi
   elseif e[3] == "command" then
     local ok, err = pcall(e[2])
     if not ok then note("command failed: " .. tostring(err)) end
+  elseif e[3] == "emote" then
+    COMMANDS.emote(e[2])
+  elseif e[3] == "button" then
+    wheelSync.button(e[2])
   elseif e[3] == "option" then
     local o = e[2]
     DB.mode = o[2]
@@ -1228,11 +1475,9 @@ end
 
 ------------------------------------------------------------------ WoW's own chat sets the default too
 -- Whatever the player last sent (by voice or typed in WoW's chat) is "the selected destination".
-local SECTOR_OF = { SAY = 1, YELL = 1, PARTY = 2, RAID = 2, RAID_WARNING = 2, BATTLEGROUND = 2, INSTANCE_CHAT = 2,
-                    GUILD = 3, OFFICER = 3, WHISPER = 4, CHANNEL = 7 }
 hooksecurefunc("SendChatMessage", function(_, chatType, _, target)
-  if not DB or not chatType or not SECTOR_OF[chatType] then return end
-  local ch = { type = chatType, sector = SECTOR_OF[chatType] }
+  if not DB or not chatType or chatType == "BN_WHISPER" or not SECTOR[chatType] then return end
+  local ch = { type = chatType, sector = SECTOR[chatType] }
   if chatType == "WHISPER" then
     ch.target = target and tostring(target)
     remember(DB.whispers, ch.target)
@@ -1248,7 +1493,7 @@ if BNSendWhisper then
     if not DB or not id then return end
     local acc = C_BattleNet and C_BattleNet.GetAccountInfoByID and C_BattleNet.GetAccountInfoByID(id)
     local label = acc and ((acc.accountName ~= "" and acc.accountName) or acc.battleTag) or "Battle.net"
-    DB.channel = { type = "BN_WHISPER", target = id, label = (label:gsub("#%d+$", "")), sector = 5 }
+    DB.channel = { type = "BN_WHISPER", target = id, label = (label:gsub("#%d+$", "")), sector = 4, sub = "Friends" }
   end)
 end
 
@@ -1293,6 +1538,7 @@ end
 local function onSignal(map, key, via)
   local h = map[key]
   if not h then return end
+  wheelSync.seen = GetTime()                            -- (a wheel left open closes itself: wheelSync.cam)
   note((map == CS and "C-S-" or "S-") .. key .. " via " .. via)
   local ok, err = pcall(h)
   if not ok then note("HANDLER ERROR " .. key .. ": " .. tostring(err)) end
@@ -1320,7 +1566,7 @@ catcher:SetScript("OnKeyDown", focusedSignal)         -- F5/F6/F7 arrive here wh
 -- a fight went to Party, the destination from before the fight). wheelSync.sync copies the wheel's lists into it out of
 -- a fight; in a fight the wheel shows those same lists (frozen).
 -- Limits: no correction menu / Y edit; Battle.net whispers have no chat command (held until the fight ends).
--- /deckme fighttest = use this route out of a fight too (to try it without fighting).
+-- /mydeck fighttest = use this route out of a fight too (to try it without fighting).
 local SLASH = { SAY = "/s ", YELL = "/y ", PARTY = "/p ", RAID = "/ra ", RAID_WARNING = "/rw ", INSTANCE_CHAT = "/i ",
                 BATTLEGROUND = "/i ", GUILD = "/g ", OFFICER = "/o " }
 local function slashFor(ch)
@@ -1482,6 +1728,7 @@ local function makeSecure()
   secRing:RegisterForClicks("AnyDown")
   SecureHandlerSetFrameRef(secRing, "key", secKey)
   SecureHandlerSetFrameRef(secRing, "send", secSend)
+  for lv, up in pairs(wheelSync.parent) do secRing:SetAttribute("parent-" .. lv, up) end   -- where Back goes
   secRing:SetAttribute("_onclick", [[
     if button == "open" or button == "close" then
       self:SetAttribute("level", "top")
@@ -1496,7 +1743,7 @@ local function makeSecure()
     if not hl then return end
     local kind = self:GetAttribute("kind-" .. level .. "-" .. hl)
     if kind == "back" then
-      self:SetAttribute("level", level == "Commands" and "Options" or "top")
+      self:SetAttribute("level", self:GetAttribute("parent-" .. level) or "top")
     elseif kind == "sub" then
       self:SetAttribute("level", self:GetAttribute("sub-" .. level .. "-" .. hl) or "top")
     elseif kind == "dest" then
@@ -1646,7 +1893,7 @@ end
 -- and logout. So at logout/reload the addon saves what is relevant right now: quest titles + objectives (items,
 -- creatures), zone, bag items, items of the last vendors, online guild members, friends, group. The tool adds
 -- them to its names list. When the quest log or a vendor brings new words, the context is "outdated": a small
--- pill under the listening card says so; Options › Refresh context (= /reload) saves a fresh one.
+-- pill under the listening card says so; Commands › Refresh context (= /reload) saves a fresh one.
 -- The quest log is read WHILE PLAYING (on every change) and kept in DB.questTerms: at logout/reload it may already
 -- be empty (v0.4.19 saved no quests at all). Old API (GetQuestLogTitle) or new (C_QuestLog.GetInfo), whichever exists.
 local function questList()
@@ -1757,7 +2004,7 @@ ctxPill:SetBackdropBorderColor(1, 0.55, 0.15, 1)
 ctxPill:SetPoint("TOP", ind, "BOTTOM", 0, -4)
 local ctxText = ctxPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 ctxText:SetPoint("CENTER")
-ctxText:SetText("|cffffa040Voice context outdated|r  ·  Options › Refresh context |cffb0a890(reloads your UI)|r")
+ctxText:SetText("|cffffa040Voice context outdated|r  ·  Commands › Refresh context |cffb0a890(reloads your UI)|r")
 ctxPill:SetSize(ctxText:GetStringWidth() + 20, ctxText:GetStringHeight() + 12)
 ctxPill:Hide()
 
@@ -1808,21 +2055,396 @@ local function seeVendor()
   end
 end
 
+------------------------------------------------------------------ the "What's new" dialog
+-- The "What's new" dialog: shown on the first start of a new version, and on demand with
+-- "/mydeck news" or the wheel's Options > What's new.
+-- It lists the changes of each version, the newest one highlighted, the older ones small and grey below (Release.lua, made from public-src/CHANGELOG.md by release.py).
+--
+-- It never blocks play: it appears WITHOUT the controller's focus, and every button still goes to the game. View
+-- focuses it (and lets go again); only then are the D-pad and right stick (scroll), A / B (close), X and Y its own. How: while it is
+-- up its frame hears the controller before the game does, and hands on every press it doesn't want
+-- (SetPropagateKeyboardInput). WoW lets addons change that out of fights only, so in a fight the dialog is hidden and
+-- comes back after it. No key bindings, no StaticPopup, no secure buttons: WoW blocked those from this addon.
+--
+-- The looks are the game's own: PortraitFrameTemplate brings the window, the glow of a focused window (StartFocus /
+-- EndFocus) and the View icon on the bottom edge of one that can be focused (Show / HideFocusJumpHint). See
+-- Blizzard_SharedXMLBase/FocusEffects.lua (github.com/Gethe/wow-ui-source, branch forever). It is NOT registered with
+-- the game's focus manager (FrameControlsManager:FrameShown): that focuses the window at once, and the field that
+-- prevents it (skipGamepadAutoFocus), set by an addon, would taint the manager's own state (blocked actions).
+-- The stick icon on the scroll bar's slider is the game's too (GamepadScrollBarHintTemplate: our own copy of it). The
+-- game's scrolling with that stick (SmartNavigation) is closed to addons, so the stick is read here, as it does.
+-- Inside a function: its locals don't count for the file's limit of 200.
+;(function()
+  local News = {}
+  WowVoiceNews = News
+
+  local WIDTH, MAX_TEXT, STEP = 520, 300, 40               -- MAX_TEXT: a longer list scrolls, STEP at a time
+  local TEXT_WIDTH = WIDTH - 72                            -- (the scroll bar and its icon stand right of it)
+  local REPEAT_START, REPEAT_EVERY = 0.35, 0.08            -- holding the D-pad keeps scrolling
+  local TOP_SPACE, BOTTOM_SPACE = 70, 74                   -- above (title, portrait) and below the notes (button, View icon)
+  local OWN = { PADBACK = true, PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true,
+                PAD1 = true, PAD2 = true, PAD3 = true, PAD4 = true }   -- what the focused dialog keeps from the game
+  local MEDIA = "Interface\\AddOns\\MySteamDeckGetsMe\\Media\\"
+
+  local dialog, page, panel, head, body, older, scroll, hint, close, closeIcon, stickIcon
+  local dpad, wait, speed = nil, 0, 0                      -- scrolling now: the D-pad's step (nil: up), the stick's speed
+  local passStick = false                                  -- the stick was pushed at the focusing: the game's until it's let go
+  local native = false                                     -- the game has the window template with the focus looks
+  local wanted, focused, hears, fighting = false, false, false, false
+
+  local PAD = 12                                           -- around the text in the newest version's panel
+  local tall = 0                                           -- the height of the whole list
+
+  local function range() return math.max(0, tall - scroll:GetHeight()) end
+
+  local function scrollBy(step)
+    scroll:SetVerticalScroll(math.max(0, math.min(range(), scroll:GetVerticalScroll() + step)))
+  end
+
+  local function tick(_, elapsed)                          -- each frame while the D-pad or the stick is held
+    if dpad then
+      wait = wait - elapsed
+      if wait <= 0 then wait = REPEAT_EVERY; scrollBy(dpad) end
+    end
+    if speed ~= 0 then scrollBy(-speed * elapsed) end
+  end
+
+  local function moving()                                  -- the two held inputs changed
+    dialog:SetScript("OnUpdate", (dpad or speed ~= 0) and tick or nil)
+  end
+
+  local function letGo()                                   -- the D-pad is up (or the focus is gone)
+    dpad = nil
+    dialog:SetScript("OnGamePadButtonUp", nil)
+    moving()
+  end
+
+  local function cameraStick()                             -- is the right stick pushed now?
+    local ok, pushed = pcall(function()
+      local state = C_GamePad.GetDeviceMappedState()
+      for i = 1, state.stickCount do
+        if C_GamePad.StickIndexToConfigName(i - 1) == "Camera" then return state.sticks[i].len > 0 end
+      end
+    end)
+    return ok and pushed or false
+  end
+
+  -- The focused dialog hears the sticks only while there is something to scroll. (Off when hidden: a frame that is
+  -- not shown hears nothing, so in a fight the switch can stay as it is.)
+  local function hearSticks(on)
+    speed = 0
+    if not InCombatLockdown() then
+      passStick = on and cameraStick()
+      dialog:EnableGamePadStick(on and true or false)
+    end
+    moving()
+  end
+
+  local function stick(x, y)                               -- the right stick; true: it was for the dialog, not the camera
+    if passStick then
+      passStick = not (x == 0 and y == 0)                  -- (the camera must hear it come back, or it keeps turning)
+      return false
+    end
+    speed = y * (GetCVar and tonumber(GetCVar("SmartNavigationScrollSpeed")) or 600)   -- the game's own speed
+    moving()
+    return true
+  end
+
+  local function focus(on)
+    focused = on
+    local scrolls = on and range() > 0
+    if not on then letGo() end
+    hearSticks(scrolls)
+    if native then
+      if on then dialog:StartFocus() else dialog:EndFocus() end
+      if hears and not on then dialog:ShowFocusJumpHint() else dialog:HideFocusJumpHint() end
+    end
+    if closeIcon then GamepadMode.SetGamepadIconShown(closeIcon, on) end
+    if stickIcon then stickIcon:SetShown(scrolls) end
+    hint:SetText(scrolls and not stickIcon and "D-pad: scroll" or not native and hears and not on and "Press View to focus" or "")
+  end
+
+  local function busy()                                    -- our dictation box or the wheel is up: the buttons are theirs
+    return (WowVoiceBox and WowVoiceBox:IsShown()) or (WowVoiceRing and WowVoiceRing:IsShown())
+  end
+
+  local function listen()                                  -- hear the controller now, or not
+    if not dialog or InCombatLockdown() then return end    -- (hidden in a fight, and its switches are locked then)
+    local on = hears and dialog:IsShown() and not busy()
+    if not on and focused then focus(false) end
+    dialog:EnableGamePadButton(on and true or false)
+  end
+
+  local function dismiss()
+    wanted = false
+    if WowVoiceDB then WowVoiceDB.newsPending = nil end
+    dialog:Hide()
+  end
+
+  local function hold(step)                                -- scroll now, and on while the button stays down
+    dpad, wait = step, REPEAT_START
+    scrollBy(step)
+    dialog:SetScript("OnGamePadButtonUp", letGo)           -- (only while it is down: other let-gos are the game's)
+    moving()
+  end
+
+  local function press(button)                             -- true: the press was for the dialog, not for the game
+    if button == "PADBACK" then focus(not focused) return true end
+    if not focused or not OWN[button] then return false end
+    letGo()
+    if button == "PAD1" or button == "PAD2" then dismiss()
+    elseif button == "PADDUP" then hold(-STEP)
+    elseif button == "PADDDOWN" then hold(STEP) end
+    return true
+  end
+
+  local function build()
+    local ok, frame = pcall(CreateFrame, "Frame", "WowVoiceNewsFrame", UIParent, "PortraitFrameTemplate")
+    native = ok and frame.StartFocus and frame.ShowFocusJumpHint and frame.SetPortraitToAsset and true or false
+    if not native then                                     -- other WoW versions: a plain box
+      if ok then frame:Hide() end
+      frame = CreateFrame("Frame", nil, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+      frame:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                          edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16,
+                          edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+      frame:SetBackdropColor(0.05, 0.04, 0.03, 0.95)
+      frame.title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+      frame.title:SetPoint("TOP", 0, -20)
+    end
+    dialog = frame
+    dialog:Hide()
+    dialog:SetWidth(WIDTH)
+    dialog:SetPoint("CENTER", 0, 80)
+    dialog:SetFrameStrata("HIGH")                          -- under the dictation box and the wheel (DIALOG)
+    dialog:SetClampedToScreen(true)
+    dialog:EnableMouse(true)                               -- touches and clicks on it don't reach the game world
+    if native then
+      dialog:SetPortraitToAsset(MEDIA .. "icon_round")
+      if dialog.CloseButton then dialog.CloseButton:SetScript("OnClick", dismiss) end   -- (the game's own: HideUIPanel)
+    end
+    local made, bar = pcall(CreateFrame, "ScrollFrame", nil, dialog, native and "ScrollFrameTemplate" or nil)
+    scroll = made and bar or CreateFrame("ScrollFrame", nil, dialog)   -- the template: with the game's scroll bar
+    if scroll.ScrollBar and scroll.ScrollBar.SetHideIfUnscrollable then scroll.ScrollBar:SetHideIfUnscrollable(true) end
+    local thumb = scroll.ScrollBar and scroll.ScrollBar.Track and scroll.ScrollBar.Track.Thumb
+    if thumb then
+      scroll.ScrollBar:ClearAllPoints()                    -- a little to the right: room for the icon
+      scroll.ScrollBar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 14, 0)
+      scroll.ScrollBar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 14, 0)
+      local done, icon = pcall(CreateFrame, "Frame", nil, thumb, "GamepadScrollBarHintTemplate")
+      if done and icon.SetOwner then
+        stickIcon = icon
+        stickIcon:SetOwner(thumb, "CENTER")
+      end
+    end
+    scroll:SetPoint("TOPLEFT", 20, -TOP_SPACE)
+    scroll:SetWidth(TEXT_WIDTH)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(_, delta) scrollBy(-delta * STEP) end)
+    page = CreateFrame("Frame", nil, scroll)
+    page:SetSize(TEXT_WIDTH, 1)
+    scroll:SetScrollChild(page)
+    local function words(template, size)
+      local text = page:CreateFontString(nil, "OVERLAY", template)
+      local font, _, flags = text:GetFont()
+      if font then text:SetFont(font, size, flags) end
+      text:SetWidth(TEXT_WIDTH - 2 * PAD)
+      text:SetIndentedWordWrap(true)                       -- wrapped lines of a change start under its text
+      text:SetJustifyH("LEFT")
+      text:SetSpacing(4)
+      return text
+    end
+    panel = page:CreateTexture(nil, "BACKGROUND")          -- behind the newest version: a warm tint, a gold edge
+    panel:SetPoint("TOPLEFT")
+    panel:SetColorTexture(1, 0.78, 0.2, 0.12)
+    local edge = page:CreateTexture(nil, "BORDER")
+    edge:SetPoint("TOPLEFT", panel)
+    edge:SetPoint("BOTTOMLEFT", panel)
+    edge:SetWidth(3)
+    edge:SetColorTexture(1, 0.82, 0, 1)
+    head = words("GameFontNormalLarge", 18)
+    head:SetPoint("TOPLEFT", PAD, -PAD)
+    -- one text per change: stack(). size and shade: what a line's letters are, and its small lines 3 smaller and dimmer
+    body = { size = 15, shade = 1, width = TEXT_WIDTH - 2 * PAD, words = function() return words("GameFontHighlight", 15) end }
+    older = { size = 13, shade = 0.6, width = TEXT_WIDTH - 2 * PAD, words = function()
+      local text = words("GameFontDisable", 13)
+      text:SetTextColor(0.6, 0.6, 0.6)
+      return text
+    end }
+    hint = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    hint:SetPoint("BOTTOMLEFT", 20, 32)
+    hint:SetTextColor(0.85, 0.75, 0.5)
+    close = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")   -- for touch and mouse
+    close:SetSize(130, 28)
+    close:SetPoint("BOTTOM", 0, 26)
+    close:SetText("Close")
+    close:SetScript("OnClick", dismiss)
+    if native and GamepadMode and GamepadMode.AddGamepadIconToButton and GamepadMode.SetGamepadIconShown then
+      closeIcon = GamepadMode.AddGamepadIconToButton(close, "PAD1")   -- the A on it while focused, as on the game's popups
+    end
+    dialog:HookScript("OnShow", listen)
+    dialog:HookScript("OnHide", function() focus(false); listen() end)
+    dialog:SetScript("OnGamePadButtonDown", function(self, button)
+      local keep = press(button)
+      if not InCombatLockdown() then self:SetPropagateKeyboardInput(not keep) end
+      return not keep                                      -- (the game's own flyout also says "true" to hand a press on)
+    end)
+    dialog:SetScript("OnGamePadStick", function(self, name, x, y)   -- "Camera" = the right one; walking stays the game's
+      local keep = name == "Camera" and focused and stick(x or 0, y or 0) or false
+      if not InCombatLockdown() then self:SetPropagateKeyboardInput(not keep) end
+      return not keep
+    end)
+    dialog:EnableGamePadStick(false)                       -- (setting the handler turns it on)
+    for _, f in ipairs({ WowVoiceBox or false, WowVoiceRing or false }) do
+      if f then f:HookScript("OnShow", listen); f:HookScript("OnHide", listen) end
+    end
+  end
+
+  -- The lists are lines of { text, the gap above it }, each shown in a text of its own (stack). WoW's indented
+  -- wrap pushes in every line after a text's first one, also after a line break: with a whole list in one text
+  -- the first change sat at the edge and all the others looked like sub-points of it.
+  -- A change may be "**Headline** more words", then, each after a line break, small lines under it (thanks to
+  -- people, the list of fixes): { text, 2, true } = a small line, drawn smaller, dimmer and pushed in.
+  local function bullets(out, version, mark, gap, bold)    -- version: { "0.6.8", "a change", "another", ... }
+    for n = 2, #version do
+      local first = true
+      for part in (version[n] .. "\n"):gmatch("(.-)\n") do
+        if first then
+          table.insert(out, { mark .. part:gsub("%*%*(.-)%*%*", bold or "%1"), gap })
+        elseif part ~= "" then
+          table.insert(out, { (part:gsub("%*%*(.-)%*%*", "%1")), 2, true })
+        end
+        first = false
+      end
+    end
+  end
+
+  local function stack(pool, lines, anchor, point, x, y)   -- returns the height of the whole list
+    local height, prev = 0, nil
+    for i, l in ipairs(lines) do
+      local text = pool[i]
+      if not text then text = pool.words(); pool[i] = text end
+      local dent = l[3] and 14 or 0                        -- a small line starts under its change's words
+      if pool.size then                                    -- (the texts are used again: set every time)
+        local font, _, flags = text:GetFont()
+        if font then text:SetFont(font, l[3] and pool.size - 3 or pool.size, flags) end
+        local c = l[3] and pool.shade * 0.75 or pool.shade
+        text:SetTextColor(c, c, c)
+        text:SetWidth(pool.width - dent)
+        text:SetIndentedWordWrap(not l[3])
+      end
+      text:ClearAllPoints()
+      if prev then text:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", dent - (prev.dent or 0), -l[2])
+      else text:SetPoint("TOPLEFT", anchor, point, x, y) end
+      text.dent = dent
+      text:SetText(l[1])
+      text:Show()
+      height = height + (prev and l[2] or 0) + text:GetStringHeight()
+      prev = text
+    end
+    for i = #lines + 1, #pool do pool[i]:Hide() end
+    return height
+  end
+
+  local function newestLines(R)
+    local out = {}
+    if WowVoiceDB and WowVoiceDB.newsPending == R.version then       -- just updated: what is left to do
+      if R.after == "restart_wow" then
+        table.insert(out, { "|cff5ee05eTo finish the update, quit WoW completely and start it again.|r", 6 })
+      elseif R.after == "restart_steam" then
+        table.insert(out, { "|cff5ee05eTo finish the update, restart Steam (Desktop Mode: Steam menu > Exit; Game "
+                            .. "Mode: restart the Deck).|r", 6 })
+      end
+    end
+    bullets(out, R.changes[1], "|cffffd100•|r ", 8, "|cffffd100%1|r")       -- headlines in gold
+    return out
+  end
+
+  local function olderLines(R)
+    local out = {}
+    for i = 2, #R.changes do
+      table.insert(out, { "|cffb0a070Version " .. R.changes[i][1] .. "|r", 18 })
+      bullets(out, R.changes[i], "• ", 5)
+    end
+    return out
+  end
+
+  local function refresh()                                 -- show what is wanted, unless there is a fight
+    if not wanted or fighting or InCombatLockdown() then return end
+    if not dialog then build() end
+    -- Hands presses on to the game: until that reads as set, the frame must not hear any (it would keep them all).
+    pcall(dialog.SetPropagateKeyboardInput, dialog, true)
+    local ok, on = pcall(dialog.GetPropagateKeyboardInput, dialog)
+    hears = ok and on and true or false
+    local R = WowVoiceRelease
+    local title = "What's new in My Steam Deck Gets Me"
+    if native then dialog:SetTitle(title) else dialog.title:SetText(title) end
+    head:SetText("Version " .. R.changes[1][1])
+    local top = math.ceil(PAD + head:GetStringHeight() + 8 + stack(body, newestLines(R), head, "BOTTOMLEFT", 0, -8) + PAD)
+    panel:SetSize(TEXT_WIDTH, top)
+    local rest = stack(older, olderLines(R), panel, "BOTTOMLEFT", PAD, -16)
+    tall = top + (R.changes[2] and math.ceil(16 + rest) + 4 or 0)
+    page:SetHeight(tall)
+    local h = math.min(MAX_TEXT, tall)
+    scroll:SetHeight(h)
+    scroll:SetVerticalScroll(0)
+    dialog:SetHeight(TOP_SPACE + h + BOTTOM_SPACE)
+    focus(false)
+    dialog:Show()
+    listen()
+  end
+
+  local function newest()
+    local changes = WowVoiceRelease and WowVoiceRelease.changes
+    return changes and changes[1] and changes[1][1]
+  end
+
+  function News.has() return newest() ~= nil and newest() == WowVoiceRelease.version end   -- this version's changes
+
+  function News.show()                                     -- false: there is nothing to show
+    if not newest() then return false end
+    wanted = true
+    refresh()
+    return true
+  end
+
+  local ev = CreateFrame("Frame")
+  ev:RegisterEvent("PLAYER_REGEN_DISABLED")
+  ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+  ev:SetScript("OnEvent", function(_, event)
+    fighting = event == "PLAYER_REGEN_DISABLED"
+    if fighting then
+      if dialog then dialog:Hide() end                     -- (still wanted: it comes back after the fight)
+    else
+      refresh()
+    end
+  end)
+end)()
+
 ------------------------------------------------------------------ updates (done by the app, while WoW is closed)
 -- The app installs new releases by itself when Battle.net or WoW starts, before WoW loads this addon. Here only a
--- chat line on the first start of a new version (Release.lua: what this version is and what is left to do).
--- No popups: WoW's StaticPopups and secure buttons from an addon got "blocked by Blizzard UI" on this client.
+-- chat line and the "What's new" dialog (above) on the first start of a new version (Release.lua: what this
+-- version is and what is left to do). The dialog comes back at each login until it is closed (DB.newsPending).
+-- A plain frame, no popups: WoW's StaticPopups and secure buttons from an addon got "blocked by Blizzard UI" on this client.
 local function afterUpdate()
   local R = WowVoiceRelease
-  if not (R and R.version == VERSION) or DB.seenRelease == VERSION then return end
-  local first = DB.seenRelease == nil                   -- a fresh install: nothing to report
-  DB.seenRelease = VERSION
-  if first then return end
-  local todo = R.after == "restart_wow" and " |cffffd100Quit WoW completely and start it again to finish.|r"
-            or R.after == "restart_steam" and " |cffffd100Restart Steam to finish (Desktop Mode: Steam menu > Exit;"
-                                               .. " Game Mode: restart the Deck).|r"
-            or ""
-  say("updated to v" .. VERSION .. (R.notes and R.notes ~= "" and (": " .. R.notes) or "") .. "." .. todo)
+  if not (R and R.version == VERSION) then return end
+  local news = WowVoiceNews.has()
+  if DB.seenRelease ~= VERSION then
+    local first = DB.seenRelease == nil                 -- a fresh install: nothing to report
+    DB.seenRelease = VERSION
+    DB.newsPending = not first and VERSION or nil
+    if first then return end
+    local todo = R.after == "restart_wow" and " |cffffd100Quit WoW completely and start it again to finish.|r"
+              or R.after == "restart_steam" and " |cffffd100Restart Steam to finish (Desktop Mode: Steam menu > Exit;"
+                                                 .. " Game Mode: restart the Deck).|r"
+              or ""
+    say("updated to v" .. VERSION .. (not news and R.notes and R.notes ~= "" and (": " .. R.notes) or ".") .. todo)
+  end
+  if DB.newsPending == VERSION then
+    if news then WowVoiceNews.show() end
+  else
+    DB.newsPending = nil                                -- left from an older version
+  end
 end
 
 local function sayMisfit()                              -- the app noted it in our save file (updater.note_misfit)
@@ -1852,7 +2474,7 @@ function firstHint.show(force)
   firstHint.done = true
   C_Timer.After(2, function()                          -- let the last updates settle
     say("just learned about your game: your quests, friends, guild and bags. Reload once so voice typing "
-        .. "knows those names: double-press and hold R4, then Options > Refresh context.")
+        .. "knows those names: double-press " .. WowVoiceSetup.button .. ", then Commands > Refresh context.")
   end)
 end
 
@@ -1904,8 +2526,9 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
     end
     DB = WowVoiceDB
     DB.updateRequest, DB.updateSnooze = nil, nil       -- (left by v0.5.0-0.5.11's update button)
-    DB.log = {}
-    note("loaded v" .. VERSION)
+    DB.log = DB.log or {}                              -- kept across loads (2026-12-11: three reloads in two
+    DB.logSeen = nil                                   -- minutes wiped the log of an evening's fights)
+    note("loaded v" .. VERSION .. " ======== " .. date("%Y-%m-%d"))
     DB.unitMenu = nil
     ctxSaved = {}
     for t in (DB.ctx or ""):gmatch("[^;]+") do ctxSaved[t:lower()] = true end
@@ -1917,7 +2540,7 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
     if IsInGuild() then
       if C_GuildInfo and C_GuildInfo.GuildRoster then pcall(C_GuildInfo.GuildRoster) elseif GuildRoster then pcall(GuildRoster) end
     end
-    say("v" .. VERSION .. " ready · double-press & hold R4 = ring · /wowvoice")
+    say("v" .. VERSION .. " ready · hold " .. WowVoiceSetup.button .. " = talk · double-press = wheel · /mydeck")
     if not DB.ctx then                                 -- first start: the app knows nothing of this game yet
       setOutdated("never saved")
       firstHint.armed = true                           -- shown once friends, guild and quests have loaded
@@ -1975,8 +2598,9 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
   end
 end)
 
-SLASH_WOWVOICE1 = "/deckme"
-SLASH_WOWVOICE2 = "/wowvoice"                          -- the old name keeps working
+SLASH_WOWVOICE1 = "/mydeck"
+SLASH_WOWVOICE2 = "/deckme"                            -- the old names keep working
+SLASH_WOWVOICE3 = "/wowvoice"
 SlashCmdList.WOWVOICE = function(msg)
   if msg == "ring" then openRing() return end
   local where = msg:match("^pos%s+(%a+)")
@@ -1985,17 +2609,25 @@ SlashCmdList.WOWVOICE = function(msg)
   end
   local n = tonumber(msg:match("^size%s+(%d+)"))
   if n then DB.wheelSize = n; say("wheel size " .. n); if ring:IsShown() then layout(); draw() end return end
+  if msg == "news" then COMMANDS[7][2]() return end
   if msg == "close" then closeRing(); closeBox() return end
+  local hold = msg:match("^camhold%s*(%a*)$")           -- the addon's own camera hold while the wheel is open
+  if hold then
+    if hold == "off" then DB.camHold = false; wheelSync.cam.stop() elseif hold == "on" then DB.camHold = nil end
+    say("camera hold while the wheel is open: " .. (DB.camHold == false and "off" or "on")
+        .. (wheelSync.cam.passes ~= true and " (not ready in this session: " .. tostring(wheelSync.cam.passes) .. ")" or ""))
+    return
+  end
   if msg == "fighttest" then                           -- the fight route out of a fight, to try it safely
     if InCombatLockdown() or not secBegin then say("not now (in a fight, or not ready)") return end
     local on = not secBegin:GetAttribute("force")
     secBegin:SetAttribute("force", on or nil)
     syncFightRoute()
     say("fight route test " .. (on and ("|cff5ee05eON|r: dictations now go out as a macro line to " .. channelLabel(secChannel)
-        .. " (A sends, B drops, no Edit). /deckme fighttest again to turn it off.") or "off"))
+        .. " (A sends, B drops, no Edit). /mydeck fighttest again to turn it off.") or "off"))
     note("fight route test " .. (on and "on" or "off"))
     return
   end
   say("v" .. VERSION .. " · last channel: " .. channelLabel(DB.channel) .. " · mode " .. DB.mode ..
-      (DB.mode == "countdown" and (" " .. DB.countdown .. " s") or "") .. ".  /wowvoice ring · close · size N · pos left|center|right")
+      (DB.mode == "countdown" and (" " .. DB.countdown .. " s") or "") .. ".  /wowvoice ring · news · close · size N · pos left|center|right")
 end

@@ -18,6 +18,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,15 +37,15 @@ def log(msg):
 
 
 def watch_folders():
-    """The folders holding the Battle.net launcher (from Steam's shortcuts, or the usual place in a Proton prefix)
-    and WoW's game folders (_forever_, _retail_, ...)."""
+    """The folders holding the Battle.net launcher (from Steam's shortcuts, or where wowfolders.py finds it) and
+    WoW's game folders (_forever_, _retail_, ...), wherever WoW is: Steam, Lutris, a folder the player showed."""
+    import wowfolders
     folders = set()
     for vdf in STEAM.glob("userdata/*/config/shortcuts.vdf"):
         for m in re.finditer(rb'(/[^"\x00]*?Battle\.net Launcher\.exe)', vdf.read_bytes()):
             folders.add(Path(m.group(1).decode(errors="replace")).parent)
-    for drive_c in STEAM.glob("steamapps/compatdata/*/pfx/drive_c"):
-        folders.add(drive_c / "Program Files (x86)/Battle.net")
-        folders.update(drive_c.glob("Program Files (x86)/World of Warcraft/_*_"))
+    folders.update(wowfolders.battlenet_folders())
+    folders.update(wowfolders.game_folders())
     return sorted(f for f in folders if f.is_dir())
 
 
@@ -127,8 +128,76 @@ def stop(child):
         child.wait()
 
 
+def steam_pids():
+    out = subprocess.run(["pgrep", "-x", "steam"], capture_output=True, text=True).stdout
+    return [int(pid) for pid in out.split()]
+
+
+def drop_camera_lock(settle=0):
+    """Installs from before the wheel stayed open by itself have a "camera lock" in Steam's controller layout: a mode
+    shift on the talk button, put there by the installer, that kept the right stick from the camera while the button
+    was held. The addon holds the camera now, so the lock only gets in the way (no camera while you talk): take it
+    off, once. No Steam process may exist while its file is written, and in Game Mode Steam always runs, so this
+    waits in the kernel (pidfds, no polling) for Steam to exit and writes in that moment, without a wait: Steam is
+    away about 7 s in a switch from Game Mode to the desktop, but only about 1 s in a switch back, and at a start
+    of the Deck the app is up about 2 s before Steam (measured 2026-12-12; a 3 s wait missed the last two). That
+    may be days away, and nothing is lost until then. steam_modeshift.py does the work and keeps a dated copy of
+    the layout."""
+    try:
+        import steam_modeshift as layout
+        import updater
+        told = False
+        updater.sync_if_safe(log)                       # an older addon in WoW (CurseForge's copy) is updated first
+        while True:
+            locks = {f: sorted(layout.camera_locks(f.read_text(encoding="utf-8"))) for f in layout.layout_files()}
+            files = [f for f in locks if locks[f]]
+            if not files:
+                return
+            button = ", ".join(sorted({b for f in files for b in locks[f]}))
+            if max((updater.addon_compat(d) for d in updater.addon_dirs()), default=1) < 2:
+                log(f"Steam's layout has the old camera lock on {button}: it stays, the addon in WoW is an older "
+                    "one that still needs it")               # (looked at again at the app's next start)
+                return
+            pids = steam_pids()
+            if pids:
+                if not told:
+                    told = True
+                    log(f"Steam's layout still has the old camera lock on {button}: "
+                        "it comes off the next time Steam is closed")
+                fds = []
+                for pid in pids:
+                    try:
+                        fds.append(os.pidfd_open(pid))
+                    except OSError:
+                        pass                            # gone already
+                while fds:
+                    for fd in select.select(fds, [], [])[0]:
+                        os.close(fd)
+                        fds.remove(fd)
+                time.sleep(settle)
+                continue
+            time.sleep(settle)
+            if steam_pids():
+                continue
+            for f in files:
+                copy = layout.remove_from_file(f)
+                if copy:
+                    log(f"the old camera lock is off {button} in Steam's layout (the wheel no longer needs it). "
+                        f"The layout as it was: {copy}")
+                else:                                   # (never seen; without this it would try for ever)
+                    raise RuntimeError(f"nothing was removed from {f.name}")
+    except Exception as e:                              # never a reason for the app not to run
+        log(f"old camera lock: left as it is ({e!r})")
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        import migrate
+        migrate.run(log)                                # one-time steps at a new version's first start
+    except Exception as e:                              # never a reason for the app not to run
+        log(f"migration: skipped ({e!r})")
+    threading.Thread(target=drop_camera_lock, daemon=True).start()
     child, delay = None, 5
     try:
         while True:

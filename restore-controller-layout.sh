@@ -1,5 +1,5 @@
 #!/bin/bash
-# My Steam Deck Gets Me: put back the Steam controller layout you had before the installer added the R4 mode shift.
+# My Steam Deck Gets Me: put back the Steam controller layout you had before the installer changed your talk button in it.
 # Steam must be closed. Only works if the installer changed your layout (it saved the original in backups/).
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

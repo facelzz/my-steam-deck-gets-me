@@ -2,9 +2,10 @@
 """wowvoice: dictate into WoW chat with one Steam Deck back button (default R4).
 
   hold               talk -> text into chat in the last channel -> countdown -> sent
-  double-press+hold  the WowVoice addon shows the channel ring (pick with the right stick), talk, release
-  double-press       correction (stops the countdown; the addon shows the correction menu)
-  tap                send now (during the countdown, or in --send-mode wait)
+  double press       the addon shows the wheel; it stays open with no button held (pick with the right stick).
+                     Nothing is recorded. It closes after a pick, on any press of the button (held on: you talk),
+                     on B, or when nothing was aimed at for 5 s (ring.py)
+  Y                  correction (stops the countdown; the addon shows the correction menu)
 Send modes: countdown (default 2 s, a draining bar in WoW), immediate, wait (A sends). R4 itself never sends:
 holding it again while a text waits adds to that text (user rule, 2026-11-28).
 
@@ -39,13 +40,15 @@ os_environ.setdefault("DISPLAY", ":0")            # started by systemd before/wi
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
-from deckbutton import ButtonWatcher  # noqa: E402
+import talkbutton  # noqa: E402
+from deckbutton import BUTTONS, ButtonWatcher  # noqa: E402
 from vkeyboard import VirtualKeyboard  # noqa: E402
 from namefix import NameFixer, load_common  # noqa: E402
+from gamesound import Ducker  # noqa: E402
 
-_WOW = sorted((Path.home() / ".local/share/Steam/steamapps/compatdata").glob(
-    "*/pfx/drive_c/Program Files (x86)/World of Warcraft/_forever_"))      # the compatdata id differs per install
-WOW_SV = (_WOW[0] if _WOW else Path.home() / "World of Warcraft/_forever_") / "WTF/Account"
+import wowfolders  # noqa: E402
+
+WOW_SV = (wowfolders.forever() or Path.home() / "World of Warcraft/_forever_") / "WTF/Account"   # wherever WoW is
 
 
 def context_file():
@@ -166,80 +169,6 @@ class Feedback:
             except (OSError, subprocess.TimeoutExpired):
                 pass
         threading.Thread(target=show, daemon=True).start()
-
-
-# ----------------------------------------------------------------- game sound down while talking
-class Ducker:
-    """While R4 is held, WoW's own sound goes down to DUCK of its level (our beeps stay loud); released = back.
-    Finds WoW's audio stream by name; without it, the whole output is lowered instead. The saved levels are kept
-    in a file, so a crash while talking is undone at the next start."""
-
-    STATE = ROOT / ".cache" / "duck_state.json"
-    DUCK = 0.08                                       # 8 % of the current level (user: "5-10 %")
-
-    def __init__(self):
-        self.saved = None
-        self.restore()                                # left over from a crash?
-
-    @staticmethod
-    def _wow_streams():
-        try:
-            out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True,
-                                 timeout=2).stdout
-            streams = json.loads(out or "[]")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            return []
-        found = []
-        for st in streams:
-            props = st.get("properties", {})
-            who = " ".join(str(props.get(k, "")) for k in ("application.name", "application.process.binary",
-                                                         "media.name", "node.name")).lower()
-            if "world of warcraft" in who:
-                pct = [int(v["value_percent"].rstrip("%")) for v in st.get("volume", {}).values()] or [100]
-                found.append((st["index"], max(pct)))
-        return found
-
-    def duck(self):
-        if not SYSTEM_DUCK or self.saved is not None:
-            return
-        streams = self._wow_streams()
-        if streams:
-            log(f"sound down: WoW's audio stream(s) {streams} -> {round(self.DUCK * 100)} %")
-            self.saved = {"streams": streams}
-            for idx, pct in streams:
-                subprocess.run(["pactl", "set-sink-input-volume", str(idx), f"{max(1, round(pct * self.DUCK))}%"],
-                               capture_output=True)
-        else:                                         # WoW's stream not found: the whole output, after the beep
-            try:
-                vol = float(subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True,
-                                           text=True, timeout=2).stdout.split()[1])
-            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-                return
-            log(f"sound down: WoW's audio stream not found -> system volume {vol} -> {round(self.DUCK * 100)} %")
-            self.saved = {"master": vol}
-            time.sleep(0.15)
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{vol * self.DUCK:.3f}"], capture_output=True)
-        try:
-            self.STATE.write_text(json.dumps(self.saved))
-        except OSError:
-            pass
-
-    def restore(self):
-        saved = self.saved
-        if saved is None and self.STATE.exists():
-            try:
-                saved = json.loads(self.STATE.read_text())
-                log(f"restoring the game volume left down by a crash: {saved}")
-            except (OSError, ValueError):
-                saved = None
-        if saved:
-            for idx, pct in saved.get("streams", []):
-                subprocess.run(["pactl", "set-sink-input-volume", str(idx), f"{pct}%"], capture_output=True)
-            if "master" in saved:
-                subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{saved['master']:.3f}"],
-                               capture_output=True)
-        self.saved = None
-        self.STATE.unlink(missing_ok=True)
 
 
 # ----------------------------------------------------------------- microphone (on demand)
@@ -514,41 +443,65 @@ def save_history(pcm48, entry):
 # ----------------------------------------------------------------- R4 gestures
 class Gestures(threading.Thread):
     """Turns raw button down/up into gestures, put on `out` (a queue.Queue):
-       ("hold_start", double)       button held past MIN_HOLD (double = it was the 2nd press of a double press)
-       ("hold_end", double, held, released_at, recording)
+       ("hold_start", False)        button held past MIN_HOLD: talk
+       ("hold_end", False, held, released_at, recording)
        ("tap",)                      one short press, no second press within DOUBLE_TAP
-       ("double_tap",)               two short presses
+       ("wheel_open",)               the 2nd press of a double press, the moment it goes down. That press never
+                                     talks, however long it is held (user, 2026-12-11)
+       ("wheel_release", held)       that press was let go: ring.py picks if it was held (tap-hold), else nothing
+       ("wheel_close",)              any press while the wheel is open (wheel_open() says so), the moment it goes
+                                     down. Held on, it talks as usual; a short one is no tap (it opens no wheel)
+    (The False in hold_start / hold_end was "the 2nd press of a double press": kept for the history's format.)
+    TIMES: push() is called by the controller reader and only notes the moment; everything is decided by those
+    moments. `gate` (the app's checks + the recording) is called HERE, in this thread: gate(True) at a real new
+    press -> False = not ours now, skip it; gate(False) at its real release -> its recording. Never in the reader:
+    the checks take 0.1-0.15 s at the first press after a pause (two pgrep calls), and while the reader stood
+    still the release and the 2nd press of a quick double press reached us late, 0 ms apart, and were taken for
+    switch bounce: "the first double press does not open the wheel" (2026-12-11; the log showed one tap).
+    Switch bounce never reaches the gate, so a flicker inside a hold no longer starts a new recording.
     """
 
-    def __init__(self, out):
+    def __init__(self, out, wheel_open=lambda: False, gate=None, log=None):
         super().__init__(daemon=True)
         import queue
         self.raw = queue.Queue()
         self.out = out
+        self.wheel_open = wheel_open
+        self.gate = gate
+        self.log = log          # every press and release with its milliseconds (to understand "no speech" holds)
+
+    def say(self, text):
+        if self.log:
+            self.log("button: " + text)
 
     def push(self, down, rec=None):
+        """From the controller reader: note the moment, return at once. (rec: only without a gate, for tests.)"""
         self.raw.put((down, time.monotonic(), time.time(), rec))
 
     def run(self):
         import queue
         down_at = None          # monotonic time of the current press
-        second = False          # current press is the 2nd of a double press
-        holding = False         # hold_start already sent for the current press
+        opener = False          # the current press opened the wheel (2nd of a double press): it does nothing else
+        closer = False          # the current press closed the wheel: a short one is no tap
+        holding = False         # the current press is held past MIN_HOLD
         tap_waiting = None      # monotonic time a short first press ended (waiting for a 2nd press)
         tap_held = 0.0          # how long that first press was held (logged, to tune MIN_HOLD / DOUBLE_TAP)
         pending_up = None       # (mono, wall, rec) of a release that might still be contact bounce
         last_up = -1.0          # monotonic time of the last real release
 
         def finish_up(mono, wall, rec):
-            nonlocal down_at, holding, second, tap_waiting, last_up
+            nonlocal down_at, holding, opener, closer, tap_waiting, tap_held, last_up
             held = mono - down_at
-            if holding:
-                self.out.put(("hold_end", second, held, wall, rec))
-            elif second:
-                self.out.put(("double_tap",))
-            else:
+            if self.gate:
+                rec = self.gate(False)                       # the press is over: its recording
+            self.say(f"up after {held * 1000:.0f} ms")
+            if opener:
+                self.out.put(("wheel_release", round(held, 3)))
+            elif holding:
+                self.out.put(("hold_end", False, held, wall, rec))
+            elif not closer:
                 tap_waiting, tap_held = mono, held
-            down_at, holding, second, last_up = None, False, False, mono
+            down_at, holding, opener, closer, last_up = None, False, False, False, mono
 
         while True:
             now = time.monotonic()
@@ -569,25 +522,41 @@ class Gestures(threading.Thread):
                     pending_up = None
                 elif down_at is not None and not holding and now >= down_at + MIN_HOLD:
                     holding = True
-                    self.out.put(("hold_start", second))
+                    if not opener:
+                        self.out.put(("hold_start", False))
                 elif down_at is None and tap_waiting is not None and now >= tap_waiting + DOUBLE_TAP:
                     tap_waiting = None
                     self.out.put(("tap", round(tap_held, 2)))
                 continue
             if down:
-                if pending_up is not None:                   # pressed again within BOUNCE: bounce, same press
+                if pending_up is not None:
+                    if mono - pending_up[0] < BOUNCE:        # pressed again within BOUNCE: bounce, same press
+                        self.say(f"up and down again within {(mono - pending_up[0]) * 1000:.0f} ms, "
+                                 f"{(pending_up[0] - down_at) * 1000:.0f} ms into the press: taken as one press")
+                        pending_up = None
+                        continue
+                    finish_up(*pending_up)                   # by its own time a real release: we only got to it late
                     pending_up = None
-                    continue
                 if down_at is not None:                      # (a second "down" without an up: ignore)
                     continue
                 if mono - last_up < BOUNCE:                  # a flicker right after a release: ignore it
+                    self.say(f"down {(mono - last_up) * 1000:.0f} ms after a release: ignored")
                     self.ignore_next_up = True
                     continue
+                if self.gate and not self.gate(True):        # not ours now (WoW not in front, the addon off)
+                    continue                                 # (down_at stays None: its release is skipped too)
                 second = tap_waiting is not None and mono - tap_waiting <= DOUBLE_TAP
-                if second:
+                self.say("down" + (f", {(mono - last_up) * 1000:.0f} ms after the last release"
+                                   if 0 <= mono - last_up < 2 else ""))
+                down_at, holding, opener, closer = mono, False, False, False
+                if self.wheel_open():                        # any press closes an open wheel
+                    closer = True
+                    self.out.put(("wheel_close",))
+                elif second:                                 # the 2nd press of a double press opens it
                     self.gap = round(mono - tap_waiting, 2)      # logged with the gesture, to tune DOUBLE_TAP
+                    opener = True
+                    self.out.put(("wheel_open",))
                 tap_waiting = None
-                down_at, holding = mono, False
             else:
                 if getattr(self, "ignore_next_up", False):
                     self.ignore_next_up = False
@@ -611,7 +580,7 @@ SIG_LISTEN, SIG_WORKING, SIG_IDLE = 10, 11, 12      # the in-game indicator: lis
 def main():
     import queue
     parser = argparse.ArgumentParser()
-    parser.add_argument("--button", default=None, choices=["L4", "R4", "L5", "R5"])
+    parser.add_argument("--button", default=None, choices=list(BUTTONS))
     parser.add_argument("--engine", default="parakeet", choices=["parakeet", "qwen"],
                         help="parakeet: GPU ~0.3 s + names correction; qwen: GPU, names as context, ~3-4 s in game")
     parser.add_argument("--names", default=str(HERE / "wow_terms.txt"))
@@ -630,11 +599,34 @@ def main():
     sv_mode, sv_countdown = saved_send_mode(context_file())   # the addon's saved choice wins
     args.send_mode = args.send_mode or sv_mode or saved.get("send_mode", "countdown")
     args.countdown = args.countdown or sv_countdown or saved.get("countdown", 2.0)
-    args.button = args.button or saved.get("button", "R4")
+    args.button = args.button or talkbutton.saved_button()
+    talkbutton.tell_addon(args.button, log=log)      # the hints in WoW show the right button
 
     def save_settings():
-        SETTINGS.write_text(json.dumps({"send_mode": args.send_mode, "countdown": args.countdown,
-                                        "button": args.button}, indent=1))
+        SETTINGS.write_text(json.dumps({**talkbutton.load(), "send_mode": args.send_mode,     # (keeps "wow_folder")
+                                        "countdown": args.countdown, "button": args.button}, indent=1))
+
+    def set_talk_button(name):
+        """Picked in the wheel (Options > Talk button); the addon changed its hints on the same pick. Steam's layout
+        is not touched: if the button does something there too, the addon says so (Setup.lua carries it)."""
+        old = args.button
+        if name != old:
+            args.button = name
+            if watcher.pressed:                      # the old button is still held (tap-hold): its release would
+                gestures.push(False)                 # never come once we listen to the new one
+            watcher.set_button(name)
+            save_settings()
+        talkbutton.tell_addon(name, log=log)
+        log(f"talk button: {old} -> {name}" if name != old else f"talk button: stays {name}")
+
+    def wheel_layout():
+        """2 = the addon in WoW has the menus of v0.7.0 (X-Compat 2 in its TOC): Players, Yell and Commands on the top
+        wheel, Options > Talk button. 1 = an older addon with other menus: the app must read a pick as that addon
+        does (ring.py), or a flick could become a new talk button."""
+        try:
+            return max((updater.addon_compat(d) for d in updater.addon_dirs()), default=1)
+        except OSError:
+            return 1
 
     def set_option(item, mode, seconds):
         args.send_mode = mode
@@ -645,7 +637,8 @@ def main():
         fb.note(f"⚙️ Send: {item}", 2000)
 
     fb = Feedback()
-    ducker = Ducker()
+    ducker = Ducker(log, enabled=SYSTEM_DUCK)
+    ducker.watch()                                   # a WoW sound level left down goes back up
     fb.note("wowvoice: loading speech model…", 0)
     engine = Engine(args.names, args.engine)
     engine.refresh_names()
@@ -662,29 +655,56 @@ def main():
     keyboard = VirtualKeyboard()
     mic = Mic()                                       # opens at the first press
     gestures_q = queue.Queue()
-    gestures = Gestures(gestures_q)
+    def wheel_is_open():                              # (ring: a few lines down; asked at a press, from the gestures thread)
+        s = ring["session"]
+        return s is not None and not s.closed
+
+    gestures = Gestures(gestures_q, wheel_is_open, log=log)
     gestures.start()
     # text typed into the box and not sent yet; correcting = the addon's correction menu is open
     pending = {"text": None, "deadline": None, "correcting": False}
     ring = {"session": None}
 
-    current = {"rec": None, "ignored": False}
+    current = {"rec": None}
+    addon = {"at": 0.0, "on": True}
+
+    def addon_on():
+        """False while WoW says our addon is switched off (its own "disable this addon" dialog, or the AddOns list).
+        Every key of ours would then be a game key: WoW runs the plain F-key's binding (F8-F12 open the bags) and
+        typed letters play the game (2026-12-11). Looked up at a press, at most every 2 s."""
+        now = time.monotonic()
+        if now - addon["at"] > 2:
+            try:
+                import updater
+                on = args.no_addon or updater.addon_enabled()
+            except Exception as e:                        # never a reason to stop working
+                on = True
+                log(f"can't tell if the addon is on ({e!r}): going on")
+            if on != addon["on"]:
+                log("the addon is switched on again in WoW" if on else
+                    "the addon is switched OFF in WoW, or not there: no key is pressed until it is on again")
+            addon.update(at=now, on=on)
+        return addon["on"]
+
     def on_button(down):
+        """The gestures thread's gate: called for every real press (True -> is it ours?) and its release (False ->
+        its recording). NOT called by the controller reader: these checks take 0.1-0.15 s at the first press after
+        a pause, and the reader must never stand still (see Gestures, TIMES)."""
         if down:
             # Only for WoW: in Game Mode it must be running (only the game is on screen); in Desktop Mode it
             # must be the active window (another window in front = the button isn't ours, no beep).
             if not args.any_window and (not wow_running() or (desktop_mode() and WOW_WINDOW not in active_window())):
-                current["ignored"] = True
-                return
-            current["ignored"] = False
+                return False
+            if not addon_on():                            # no addon to answer: the button is not ours
+                fb.beep("nothing")
+                return False
             current["rec"] = mic.press()              # every press records (+ pre-roll)
-            gestures.push(True)
-        else:
-            if current["ignored"]:
-                return
-            rec, current["rec"] = current["rec"], None
-            mic.release(rec)
-            gestures.push(False, rec)
+            return True
+        rec, current["rec"] = current["rec"], None
+        mic.release(rec)
+        return rec
+
+    gestures.gate = on_button
 
     def on_pad(name):                                 # A / B on the controller (the addon acts on them)
         gestures_q.put(("pad", name))
@@ -831,15 +851,24 @@ def main():
         kind = g[0]
         if kind == "wake":
             return
+        if kind == "wheel_closed":                        # the wheel closed (a pick, B, the button, nothing done: ring.py logs why)
+            if ring["session"] is g[1]:
+                ring["session"] = None
+                if pending["text"] is not None and not pending["correcting"] and args.send_mode == "countdown":
+                    signal(SIG_COUNTDOWN)                 # the countdown waited while the wheel was open
+                    pending["deadline"] = time.monotonic() + args.countdown
+            return
         gap = getattr(gestures, "gap", None)              # double press: time between the two presses
         gestures.gap = None
         log("gesture: " + " ".join(str(round(x, 2) if isinstance(x, float) else x) for x in g[:3])
-            + (f" (gap {gap} s)" if gap is not None and kind in ("hold_start", "double_tap") else ""))
+            + (f" (gap {gap} s)" if gap is not None and kind == "wheel_open" else ""))
         if kind == "key":                                 # Esc / Enter on a real keyboard: the box closed / was sent
             if pending["text"] is not None and wow_active():
                 log(("dropped by Esc" if g[1] == "esc" else "sent by Enter") + " in the box")
                 pending.update(text=None, deadline=None, correcting=False)
             return
+        if kind == "pad" and g[1] in ("B", "Y") and wheel_is_open():
+            ring["session"].close(g[1])                   # B closes the wheel (and drops a waiting text, as always)
         if kind == "pad" and g[1] == "Y":                 # Y: edit the waiting message (user, 2026-11-28; was R4 x2)
             if pending["text"] is not None and not pending["correcting"]:
                 signal(SIG_CORRECT)                       # addon: stop the bar, open the correction menu
@@ -852,8 +881,23 @@ def main():
             elif pending["text"] is not None:
                 log(("sent" if g[1] == "A" else "dropped") + f" by {g[1]} in the box")
                 pending.update(text=None, deadline=None)
+        elif kind == "wheel_open":                        # double press: the wheel, and nothing is recorded
+            if pending["correcting"] or args.no_addon or not wow_active() or wheel_is_open():
+                return
+            if pending["text"] is not None:
+                pending["deadline"] = None                # a countdown waits while the wheel is open
+            s = RingSession(watcher, keyboard, set_option, log, active=wow_active, held=True,
+                            layout=wheel_layout(), on_button=set_talk_button)
+            s.on_close = lambda why, s=s: gestures_q.put(("wheel_closed", s, why))
+            ring["session"] = s
+            s.start()                                     # addon: show the wheel
+        elif kind == "wheel_release":                     # the press that opened the wheel was let go
+            if wheel_is_open():
+                ring["session"].release(g[1])                 # held: it picks (tap-hold); short: the wheel stays
+        elif kind == "wheel_close":                       # a press of the button while the wheel is open
+            if wheel_is_open():
+                ring["session"].close("the talk button")
         elif kind == "hold_start":
-            double = g[1]
             state["holding"] = True
             if pending["correcting"]:
                 fb.beep("start")
@@ -863,28 +907,20 @@ def main():
                 return
             if pending["text"] is not None:
                 pending["deadline"] = None                # a countdown waits while you talk; it restarts after
-            if double and wow_active() and not args.no_addon:
-                ring["session"] = RingSession(watcher, keyboard, set_option, log)
-                ring["session"].start()                   # addon: show the ring
             fb.beep("start")
-            fb.note("🎙 Listening…" + (" (pick a channel)" if double else ""))
+            fb.note("🎙 Listening…")
             signal(SIG_LISTEN)
             ducker.duck()                                 # game sound down while talking
         elif kind == "hold_end":
             _, double, held, released_at, rec = g
             state["holding"] = False
             ducker.restore()
-            if ring["session"] is not None:
-                ring["session"].finish()
-                ring["session"] = None
             if pending["correcting"]:
                 jobs.put((say_word_again, (held, released_at, rec)))
             else:
                 jobs.put((dictate, (held, released_at, double, rec)))
         elif kind == "tap":
             pass                                          # R4 never sends (A does); a lone tap does nothing
-        elif kind == "double_tap":
-            pass                                          # does nothing: Y edits now (R4 x2 got mixed up with talking)
 
     def worker():
         while True:
@@ -899,9 +935,9 @@ def main():
     threading.Thread(target=worker, daemon=True).start()
     from keywatch import KeyWatcher
     KeyWatcher(lambda k: gestures_q.put(("key", k))).start()
-    watcher = ButtonWatcher(args.button, on_button, on_pad)
+    watcher = ButtonWatcher(args.button, gestures.push, on_pad)
     watcher.start()
-    log(f"ready: {args.button}: hold = talk, double-press & hold = ring, Y = edit the waiting message. "
+    log(f"ready: {args.button}: hold = talk, double press = wheel (stays open), Y = edit the waiting message. "
         f"Send mode: {args.send_mode}" + (f" {args.countdown:g} s" if args.send_mode == "countdown" else "")
         + f". Engine: {args.engine} on {engine.device}.")
     fb.note(f"wowvoice ready: hold {args.button} to talk", 4000)
@@ -940,6 +976,7 @@ def main():
             ino.watch(f, IN_OPEN)
         while True:
             if any(n.lower() == "wow.exe" for _, n, _ in ino.read()):
+                talkbutton.tell_addon(args.button, log=log)   # (CurseForge may have updated the addon since)
                 time.sleep(3)
                 updater.auto_update(wow_running, log, wow_just_started=True)
                 time.sleep(60)                            # one check per start
@@ -956,7 +993,7 @@ def main():
         def cleanup():
             import os
             try:
-                ducker.restore()                       # game sound back if R4 was held
+                ducker.close()                         # game sound back if R4 was held
                 mic.stop()
                 keyboard.close()
                 log("stopped: microphone closed, model unloaded")

@@ -390,6 +390,31 @@ def icon(name):
     elif name == "back":                                     # "Back" in the sub-rings (stone sector)
         col = (225, 225, 218)
         d.polygon(S(16, 64, 58, 24, 58, 48, 108, 48, 108, 80, 58, 80, 58, 104), fill=shade(col, 1), outline=shade(col, 0.45))
+    elif name == "yell":                                     # a red bubble (yell chat red) with "!"
+        bubble(d, (18, 26, 110, 86), (255, 96, 80))
+        d.line(S(64, 36, 64, 62), fill=(70, 16, 12, 255), width=9 * SS)
+        d.ellipse(S(58, 68, 70, 80), fill=(70, 16, 12, 255))
+    elif name == "players":                                  # one person, and a whisper bubble: the people menu
+        person(d, 46, 74, 1.7, (241, 227, 192))
+        bubble(d, (66, 12, 120, 50), (190, 140, 240), "left")
+    elif name == "emotes":                                   # a smiling face
+        col = (250, 205, 70)
+        d.ellipse(S(16, 16, 112, 112), fill=shade(col, 1), outline=shade(col, 0.5), width=4 * SS)
+        for x in (46, 82):
+            d.ellipse(S(x - 7, 42, x + 7, 60), fill=(70, 48, 20, 255))
+        d.arc(S(36, 38, 92, 94), 25, 155, fill=(70, 48, 20, 255), width=7 * SS)
+    elif name == "news":                                     # What's new: a page of text with a gold star
+        col = (241, 227, 192)
+        d.rounded_rectangle(S(22, 14, 96, 114), radius=8 * SS, fill=shade(col, 1), outline=shade(col, 0.5), width=4 * SS)
+        for y, w in ((58, 50), (74, 50), (90, 34)):
+            d.line(S(34, y, 34 + w, y), fill=(120, 96, 66, 255), width=6 * SS)
+        star, cx, cy = [], 88, 36
+        for k in range(10):
+            a = math.radians(k * 36)
+            r = 30 if k % 2 == 0 else 13
+            star.append(((cx + r * math.sin(a)) * SS, (cy - r * math.cos(a)) * SS))
+        d.polygon(star, fill=(250, 200, 60, 255), outline=(150, 100, 20, 255))
+        d.line(star + [star[0]], fill=(150, 100, 20, 255), width=3 * SS)
     elif name == "clock":                                    # timing options
         col = (241, 227, 192)
         d.ellipse(S(18, 18, 110, 110), fill=shade(col, 1), outline=shade(col, 0.5), width=4 * SS)
@@ -399,7 +424,7 @@ def icon(name):
 
 
 ICONS = ["say", "party", "raid", "battleground", "guild", "whisper", "friends", "recent", "world", "options",
-         "person", "channel", "commands", "clock", "back"]
+         "person", "channel", "commands", "clock", "back", "yell", "players", "emotes", "news"]
 
 
 def hintbar():
@@ -413,7 +438,7 @@ def hintbar():
 
 
 # ----------------------------------------------------------------- controller glyphs (from Steam's own set)
-GLYPH_COL = {"r4": (240, 170, 40), "rstick": (110, 185, 255)}       # amber R4, blue stick
+GLYPH_COL = {"talk": (240, 170, 40), "rstick": (110, 185, 255)}     # amber talk button, blue stick
 
 
 def tint(img, col):
@@ -425,17 +450,17 @@ def tint(img, col):
 
 
 def glyph(name):
-    """Our own R4 badge (64x64), drawn here so nothing of Valve's has to be shipped. The right stick comes from
+    """Our own badge of a back button ("r4"; 128x128), drawn here so nothing of Valve's has to be shipped. The right stick comes from
     WoW itself (atlas gamepad-xbox1-stick-r3-normal), so it isn't drawn."""
     w = 256
     img = canvas(w, w)
     d = ImageDraw.Draw(img)
-    col = GLYPH_COL["r4"]
+    col, label = GLYPH_COL["talk"], name.upper()
     d.rounded_rectangle(S(14, 34, 242, 222), radius=46 * SS, fill=col + (255,), outline=shade(col, 0.55), width=8 * SS)
     d.rounded_rectangle(S(26, 46, 230, 210), radius=36 * SS, outline=(255, 235, 170, 140), width=3 * SS)
     font = ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", 122 * SS)
-    tb = d.textbbox((0, 0), "R4", font=font)
-    d.text(((w * SS - (tb[2] - tb[0])) / 2 - tb[0], (w * SS - (tb[3] - tb[1])) / 2 - tb[1] + 2 * SS), "R4", font=font,
+    tb = d.textbbox((0, 0), label, font=font)
+    d.text(((w * SS - (tb[2] - tb[0])) / 2 - tb[0], (w * SS - (tb[3] - tb[1])) / 2 - tb[1] + 2 * SS), label, font=font,
            fill=(40, 28, 16, 255))
     return done(img, w, w).resize((128, 128), Image.LANCZOS)
 
@@ -642,7 +667,8 @@ def main():
               "line": line_layer(), "hub": hub(), "hintbar": hintbar()}
     for name in ICONS:
         layers["icon_" + name] = icon(name)
-    layers["glyph_r4"] = glyph("r4")
+    for name in ("l4", "r4", "l5", "r5"):                # the talk button, whichever the player chose
+        layers[f"glyph_{name}"] = glyph(name)
     layers["glyph_a"] = button_glyph("A", (70, 170, 60))
     layers["glyph_b"] = button_glyph("B", (200, 55, 45))
     layers["glyph_y"] = button_glyph("Y", (215, 170, 35))

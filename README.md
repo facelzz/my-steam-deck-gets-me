@@ -5,61 +5,59 @@
 
 **Talk to your party without taking your hands off the Steam Deck.**
 
-Open-source, offline **speech-to-text and push-to-talk dictation for Steam Deck**, designed for WoW Forever. Speak into the Deck’s built-in mic and turn your voice into in-game text chat, without using the on-screen keyboard. Your mic audio stays on your Deck.
+Free, open-source, offline **voice-to-text for WoW Forever on the Steam Deck**. Hold a button, speak into the Deck’s built-in mic, and your words appear in chat. No on-screen keyboard. Your audio stays on your Deck. English only.
 
-The SteamOS companion and in-game addon support controller-friendly chat destination selection, word correction and message previews. Recognition is in English. This is a WoW Forever chat integration, not a system-wide voice keyboard.
-
-[CurseForge listing](https://www.curseforge.com/wow/addons/my-steam-deck-gets-me) · [Watch the demonstration](https://youtu.be/q2rwoR5S3Kg)
-
-[Install on your Steam Deck](#install) · [See the controls](#how-to-play) · [Compare test results](#test-results)
+[Install](#install) · [Controls](#controls) · [Test results](#test-results) · [CurseForge](https://www.curseforge.com/wow/addons/my-steam-deck-gets-me) · [Video](https://youtu.be/q2rwoR5S3Kg)
 
 ## Hold R4 and talk
 
-Hold **R4**, say “Anyone up for Deadmines?”, and let go. Your words appear as text for your last chat destination.
+Say “Anyone up for Deadmines?” and let go. It goes to your last chat.
 
 ![Holding R4 turns on the listening indicator, which shows who you’re talking to](docs/images/hold-r4.png)
 
 ## Pick who you’re talking to
 
-Press **R4** twice and hold the second press to open the wheel. Aim with the right stick to pick Party, Guild, a friend, or another destination. Keep holding **R4** while you speak.
+Press **R4** twice and aim with the right stick. Friends, whispers and recent people are under **Players**.
 
-![The destination wheel shows chat channels and people you can select with the right stick](docs/images/destination-wheel.png)
+![The wheel: Say, Party, Guild, Players, Yell, Commands, World Chats and Options](docs/images/destination-wheel.png)
 
-## Fix a word with the D-pad
+## Fix a word
 
-Press **Y** while a message is waiting. Use the **D-pad** to pick a word, then choose an alternative or remove it. Hold **R4** to say the word again.
+Press **Y** while a message is waiting. Pick another word with the D-pad, or hold **R4** and say it again.
 
 ![The correction panel shows how to select and change a word before sending](docs/images/correction.png)
 
-## Send when you’re ready
+## Send it your way
 
-Open **Options** on the wheel to send immediately, set a **2-, 3-, or 5-second countdown**, or choose **Wait for me** and press **A** when you’re ready. Press **B** to discard a message that’s waiting.
+Send at once, after a countdown, or when you press **A**. **Commands** has quick actions and emotes.
 
-![The Options wheel shows countdown, manual send, and immediate send alongside the Commands menu](docs/images/send-options.png)
+![Two wheels: when to send, and the quick commands](docs/images/send-options.png)
 
-## How to play
+## Controls
 
-| Gesture | What it does |
+| Button | What it does |
 | --- | --- |
-| **Hold R4**, speak, then release | Dictate to your last chat destination. The listening card shows where your message is going. |
-| **Press R4 twice and hold the second press** | Open the destination wheel. Aim with the right stick to pick Say, Party, Guild, a whisper, or another destination. Keep holding R4 while you speak. |
-| **Press Y** while a message is waiting | Open the correction menu. Use the D-pad to select a word and cycle through alternatives or remove it. Hold **R4** to say the word again. |
-| **Press A** while a message is waiting | Send it now. Press **B** to discard it. R4 never sends. |
-| **Hold R4 again** while a message is waiting | Keep talking: the new words are added to the waiting message. |
+| **Hold R4** | Talk. Hold it again to add to a waiting message. |
+| **R4 twice** | Open the wheel. **R4** or **B** closes it. |
+| **A** / **B** / **Y** | Send / drop / correct a waiting message. |
 
-Open **Options** on the wheel to send immediately, wait for you to press send, or use a **2-, 3-, or 5-second countdown**. The default countdown is 2 seconds.
+Rather use **L4**, **L5** or **R5**? On the wheel: **Options › Talk button**.
 
 ## Install
 
-You’ll need a **Steam Deck running SteamOS**, **WoW Forever** (the Classic-based World of Warcraft client) set up through Battle.net as a non-Steam game with Proton, and about **2 GB of free space**. Dictation is in English. The tool was tested on a Steam Deck OLED and can be used in Game Mode or Desktop Mode.
+You need a **Steam Deck with SteamOS**, **WoW Forever** (through Battle.net, as a non-Steam game with Proton) and **2 GB of free space**.
 
-Switch to **Desktop Mode**, open **Konsole**, and run:
+1. Switch to **Desktop Mode** and download **[the installer](https://github.com/yerenutku/my-steam-deck-gets-me/releases/latest/download/Install-My-Steam-Deck-Gets-Me.desktop)**.
+2. Double-click it and choose **Continue**. A window does the rest, the addon included.
+3. Start WoW, hold **R4** and say something.
+
+The app starts by itself in Game Mode and Desktop Mode, and keeps itself up to date. [Full guide](docs/install.md)
+
+Prefer the terminal?
 
 ```bash
 git clone https://github.com/yerenutku/my-steam-deck-gets-me.git ~/my-steam-deck-gets-me && bash ~/my-steam-deck-gets-me/install.sh
 ```
-
-The installer sets up the SteamOS companion and the in-game addon. It also offers to configure Steam Input so the right stick can aim at the wheel without turning the camera. Once you enter the world, hold **R4** and say something. [Full installation guide](docs/install.md)
 
 ## Test results
 
@@ -102,9 +100,9 @@ In our uncapped in-game test, WoW ran at **52–58 FPS** during Parakeet transcr
 
 ## Recognition and privacy
 
-Recognition uses an English speech model on the Deck’s GPU and a word list to help with WoW terms such as **Deadmines** and **Ironforge**. You can add your friends’ and guildmates’ names to `service/names.txt`.
+Everything runs on your Deck. The addon reads names from your game (friends, guild, quests, bags) so they are spelled right. You can add your own to `service/names.txt`.
 
-Speech recognition runs locally. The tool keeps audio and transcripts for up to 200 recent dictations in `service/history/` on your Deck. You can delete those files any time.
+The last 200 dictations, with audio, are kept in `service/history/` on your Deck. Delete them any time.
 
 ## Credits and license
 

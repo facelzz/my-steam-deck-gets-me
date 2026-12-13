@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install My Steam Deck Gets Me
+Comment=Talk instead of typing in World of Warcraft on the Steam Deck: downloads it and sets it up
+Exec=bash -c "kdialog --title 'My Steam Deck Gets Me' --passivepopup 'Getting the installer ...' 4 & [ -d ~/my-steam-deck-gets-me/.git ] || git clone -q https://github.com/yerenutku/my-steam-deck-gets-me.git ~/my-steam-deck-gets-me || { kdialog --title 'My Steam Deck Gets Me' --error 'The download did not work. Check your internet connection, then try again.'; exit 1; }; [ -f ~/my-steam-deck-gets-me/installer-window.sh ] || { kdialog --title 'My Steam Deck Gets Me' --msgbox 'It is installed already. It updates itself when Battle.net starts.'; exit 0; }; exec bash ~/my-steam-deck-gets-me/installer-window.sh"
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;

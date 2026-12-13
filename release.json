@@ -1,6 +1,6 @@
 {
- "version": "0.6.6",
- "compat": 1,
- "after": "reload",
- "notes": "Hotfix: dictated words could be typed into the game as key presses, opening menus and setting off blocked-action errors; they now always land in the message box. Messages can now be sent during fights too (Battle.net whispers go out when the fight ends). Battleground messages use the right chat, and the Whisper menu puts your target first, then whoever whispered you last."
+ "version": "0.7.0",
+ "compat": 2,
+ "after": "restart_wow",
+ "notes": "- Choose your own talk button! On the wheel, go to Options, Talk button. Pick L4, R4, L5 or R5.\n- Double press opens the wheel. No more holding! Your talk button or B closes it.\n- The app is in your menu bar! Pause, restart or uninstall it in Desktop Mode. You are in control!\n- Emotes are here! You find them under Commands. Don't forget to wave to strangers!\n- Look around while you talk! Your right stick is free now. Coming from an older version? Restart your Deck once.\n- A tidier wheel. Whisper, Friends and Recent People are under Players. Yell and Commands are on the first wheel.\n- New installer! Double-click one file and a window does the rest. Can also find your previously not found WoW location!\n- Also new.\n- Many bug fixes."
 }
