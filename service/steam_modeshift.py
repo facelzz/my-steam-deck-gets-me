@@ -44,16 +44,31 @@ def steam_running():
     return subprocess.run(["pgrep", "-x", "steam"], capture_output=True).returncode == 0
 
 
+def _folder_name(text):
+    """Steam's folder name for a non-Steam game: lowercase, only letters, digits and spaces."""
+    return re.sub(r"[^a-z0-9 ]", "", text.lower())
+
+
 def layout_files():
-    """Steam names a non-Steam game's layout folder after its exe: lowercase, only letters, digits and spaces
-    ("Battle.net Launcher.exe" -> "battlenet launcherexe")."""
+    """The layouts of the Battle.net shortcut. Steam names a non-Steam game's layout folder after its exe ("Battle.net
+    Launcher.exe" -> "battlenet launcherexe") or after the shortcut's name ("Battle.net" -> "battlenet"; seen with the
+    Steam Controller, 2026). In it the Deck's own controls have controller_neptune.vdf; another controller has a file
+    named after it (the Steam Controller: its serial number). The back buttons have the same names in all of them."""
     names = set()
     for vdf in STEAM.glob("userdata/*/config/shortcuts.vdf"):
-        for m in re.finditer(rb"/[^\"\x00/]*?(Battle\.net Launcher\.exe)", vdf.read_bytes()):
-            names.add(re.sub(r"[^a-z0-9 ]", "", m.group(1).decode().lower()))
+        data = vdf.read_bytes()
+        for m in re.finditer(rb"/[^\"\x00/]*?(Battle\.net Launcher\.exe)", data):
+            names.add(_folder_name(m.group(1).decode()))
+        for m in re.finditer(rb"(?i)\x01appname\x00([^\x00]*)\x00\x01exe\x00[^\x00]*Battle\.net Launcher\.exe", data):
+            names.add(_folder_name(m.group(1).decode(errors="replace")))
     files = []
-    for name in sorted(names):
-        files += sorted(STEAM.glob(f"steamapps/common/Steam Controller Configs/*/config/{name}/controller_neptune.vdf"))
+    for name in sorted(n for n in names if n.strip()):
+        for f in sorted(STEAM.glob(f"steamapps/common/Steam Controller Configs/*/config/{name}/*.vdf")):
+            try:
+                if '"controller_mappings"' in f.read_text(encoding="utf-8", errors="replace")[:200]:
+                    files.append(f)
+            except OSError:
+                pass
     return files
 
 
