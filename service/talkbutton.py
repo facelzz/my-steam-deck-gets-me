@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The talk button: which back button of the Deck the player holds to talk (L4, R4, L5 or R5; R4 unless chosen).
+"""The talk button: which back button of the Deck or the Steam Controller the player holds to talk (L4, R4, L5 or R5; R4 unless chosen).
 
 It is chosen in the game: the wheel's Options > Talk button (the app sees the pick, it drives the wheel). It is saved
 in service/settings.json ("button"), where the app reads it at its start.

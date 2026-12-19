@@ -354,7 +354,7 @@ class Wizard:
     # ---------------------------------------------------------------- 1. World of Warcraft
     def page_wow(self):
         self.page("Talk instead of typing",
-                  "This sets up talking instead of typing in World of Warcraft on your Steam Deck, in three steps:\n\n"
+                  "This sets up talking instead of typing in World of Warcraft on your Steam Deck or Steam Machine, in three steps:\n\n"
                   "  1.  Find World of Warcraft.\n"
                   "  2.  Get the WoW addon from CurseForge.\n"
                   "  3.  Install the app (a download of about 1.3 GB).\n\n"
@@ -426,7 +426,7 @@ class Wizard:
         else:                                           # a failure already: nothing here takes CurseForge's link
             self.page("The WoW addon",
                       "The app needs its addon in WoW, \"" + TITLE + "\".\n\n"
-                      "The CurseForge app was not found on this Deck. That is fine: this installer can put the addon "
+                      "The CurseForge app was not found on this device. That is fine: this installer can put the addon "
                       "into WoW itself, and the app keeps it up to date.")
             self.say("problem", "No CurseForge app found.", "You do use CurseForge? Open the addon's page and install it from there.")
             self.more(("Open CurseForge's page", self.ask_curseforge))
@@ -499,7 +499,7 @@ class Wizard:
                   "Now the app itself.\n\n"
                   "  •  It downloads about 1.3 GB (the speech model). That can take a few minutes.\n"
                   f"  •  Everything goes into {short(DIR)}. No password is needed.\n"
-                  "  •  The app starts with your Deck and sleeps until Battle.net or WoW runs.")
+                  "  •  The app starts with your device and sleeps until Battle.net or WoW runs.")
         self.set_main("Install", self.start_install)
 
     def start_install(self):
@@ -588,7 +588,7 @@ class Wizard:
             text += (f"\n\nNote: {busy} Both happen while you talk. Pick another talk button in the game, or clear {button} "
                      "in Steam: your WoW / Battle.net entry > Controller settings > Edit layout > Back grip buttons.")
         if self.marks[0] == "skipped":
-            text += ("\n\nWoW was not found on this Deck. Install Battle.net and WoW first, then start this installer "
+            text += ("\n\nWoW was not found on this device. Install Battle.net and WoW first, then start this installer "
                      "again: it adds the addon then.")
         self.page("You are done!", text)
         self.tray_text.config(text="This icon is in the desktop's menu bar now. It shows what the app is doing, "

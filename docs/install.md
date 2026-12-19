@@ -62,7 +62,7 @@ the microphone opens at your first press and closes after 2 minutes without use.
 It is **R4** at first. To change it: press it twice, then **Options → Talk button**, and pick **L4**, **R4**, **L5**
 or **R5**. The new button works at once.
 
-The app reads the button from the Deck itself. If the button you pick also does something in Steam's controller
+The app reads the button from the controller itself (the Deck's, or a Steam Controller). If the button you pick also does something in Steam's controller
 layout (a mouse click, for example), both happen while you talk, and the addon tells you so when you pick it. Choose
 another button, or clear that one in Steam: your WoW / Battle.net entry → **Controller settings** → **Edit layout** →
 **Back grip buttons**. The app never changes what your buttons do in Steam.
@@ -70,8 +70,8 @@ another button, or clear that one in Steam: your WoW / Battle.net entry → **Co
 ## The icon in the menu bar
 
 In Desktop Mode the app has an icon in the menu bar. Its menu shows what the app is doing and lets you **Pause**,
-**Restart** or **Quit** it. After Quit, the app is back when the Deck restarts, or when you start
-**My Steam Deck Gets Me** from the app menu. **Uninstall** removes the app from your Deck, after asking once.
+**Restart** or **Quit** it. After Quit, the app is back when the Deck or Steam Machine restarts, or when you start
+**My Steam Deck Gets Me** from the app menu. **Uninstall** removes the app from your device, after asking once.
 Game Mode has no menu bar; the app runs there all the same.
 
 ## Coming from an older version?

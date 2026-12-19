@@ -3,9 +3,9 @@
 [![Watch the video](https://github.com/user-attachments/assets/d87e2c3b-344e-45f0-a6fc-577fe8de57b1)](https://youtu.be/q2rwoR5S3Kg)
 
 
-**Talk to your party without taking your hands off the Steam Deck.**
+**Talk to your party without taking your hands off the Steam Deck or the Steam Controller.**
 
-Free, open-source, offline **voice-to-text for WoW Forever on the Steam Deck**. Hold a button, speak into the Deck’s built-in mic, and your words appear in chat. No on-screen keyboard. Your audio stays on your Deck. English only.
+Free, open-source, offline **voice-to-text for WoW Forever on the Steam Deck**, and on a Steam Machine or any SteamOS computer with the Steam Controller. Hold a button, speak into the Deck’s built-in mic or any microphone your system uses (a headset, for example), and your words appear in chat. No on-screen keyboard. Your audio stays on your device. English only.
 
 [Install](#install) · [Controls](#controls) · [Test results](#test-results) · [CurseForge](https://www.curseforge.com/wow/addons/my-steam-deck-gets-me) · [Video](https://youtu.be/q2rwoR5S3Kg)
 
@@ -43,9 +43,11 @@ Send at once, after a countdown, or when you press **A**. **Commands** has quick
 
 Rather use **L4**, **L5** or **R5**? On the wheel: **Options › Talk button**.
 
+The Steam Controller (2026) has the same back buttons, with the same names, and works the same way: wired, over Bluetooth or through its wireless puck.
+
 ## Install
 
-You need a **Steam Deck with SteamOS**, **WoW Forever** (through Battle.net, as a non-Steam game with Proton) and **2 GB of free space**.
+You need a **Steam Deck with SteamOS** (or a **Steam Machine** or other SteamOS computer with a **Steam Controller** and a microphone), **WoW Forever** (through Battle.net, as a non-Steam game with Proton) and **2 GB of free space**.
 
 1. Switch to **Desktop Mode** and download **[the installer](https://github.com/yerenutku/my-steam-deck-gets-me/releases/latest/download/Install-My-Steam-Deck-Gets-Me.desktop)**.
 2. Double-click it and choose **Continue**. A window does the rest, the addon included.
@@ -100,9 +102,9 @@ In our uncapped in-game test, WoW ran at **52–58 FPS** during Parakeet transcr
 
 ## Recognition and privacy
 
-Everything runs on your Deck. The addon reads names from your game (friends, guild, quests, bags) so they are spelled right. You can add your own to `service/names.txt`.
+Everything runs on your Deck or Steam Machine. The addon reads names from your game (friends, guild, quests, bags) so they are spelled right. You can add your own to `service/names.txt`.
 
-The last 200 dictations, with audio, are kept in `service/history/` on your Deck. Delete them any time.
+The last 200 dictations, with audio, are kept in `service/history/` on your device. Delete them any time.
 
 ## Credits and license
 
@@ -110,6 +112,6 @@ Built by a WoW player together with Claude (Anthropic). The project code is [MIT
 
 - Speech recognition uses NVIDIA Parakeet unified-en 0.6B (CC BY 4.0), the [GGUF build by handy-computer](https://huggingface.co/handy-computer/parakeet-unified-en-0-6b-gguf), and [transcribe.cpp](https://pypi.org/project/transcribe-cpp/) on Vulkan.
 - Pause detection uses Silero VAD (MIT) through sherpa-onnx (Apache 2.0).
-- The Deck’s button positions in the controller data come from [Decktation](https://github.com/silverfoxy/decktation) (MIT). The common-word list uses OpenAI Whisper’s tokenizer (MIT).
+- The Deck’s button positions in the controller data come from [Decktation](https://github.com/silverfoxy/decktation) (MIT), the Steam Controller’s from [steam-controller-dsu](https://github.com/njanke96/steam-controller-dsu) (MIT). The common-word list uses OpenAI Whisper’s tokenizer (MIT).
 
 Created independently of Blizzard Entertainment and Valve.

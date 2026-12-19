@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wowvoice: dictate into WoW chat with one Steam Deck back button (default R4).
+"""wowvoice: dictate into WoW chat with one back button of the Steam Deck or the Steam Controller (default R4).
 
   hold               talk -> text into chat in the last channel -> countdown -> sent
   double press       the addon shows the wheel; it stays open with no button held (pick with the right stick).
