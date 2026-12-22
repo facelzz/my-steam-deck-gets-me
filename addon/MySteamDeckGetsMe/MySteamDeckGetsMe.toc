@@ -3,7 +3,7 @@
 ## Notes: Voice chat-typing for WoW on the Steam Deck. Needs the companion tool. /mydeck
 ## IconTexture: Interface\AddOns\MySteamDeckGetsMe\Media\addon_icon_128
 ## Author: yerenutku
-## Version: 0.7.0
+## Version: 0.7.1
 ## SavedVariables: WowVoiceDB
 ## X-Compat: 2
 ## X-Icons: 2

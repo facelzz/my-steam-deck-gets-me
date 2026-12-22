@@ -2,6 +2,10 @@
 
 Players see this list in the game too, in the "What's new" window (`/mydeck news`).
 
+## 0.7.1
+- **Boss fights no longer break your buttons!** When someone wrote in party chat during a boss fight, the game could start refusing your controller ("Interface action failed") until you logged out and back in. Fixed.
+  <br><sub>The addon now also catches its own errors, so a slip of ours can't disturb the game's controller code.</sub>
+
 ## 0.7.0
 - **Choose your own talk button!** On the wheel, go to Options, Talk button. Pick L4, R4, L5 or R5.
   <br><sub>Thanks to the commenters who flagged this. CurseForge: @user_1lcc7m1qnmfilcaw, @CleoclawtraWitchhazel. YouTube: @XanderBroeffle</sub>

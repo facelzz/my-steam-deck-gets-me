@@ -19,7 +19,7 @@
 --           Ctrl+Shift+F6  send the box (no-op if it's closed)   F7 correction (stop the countdown)
 -- The wheel's menus (topEntries / subEntries) must match service/ring.py (TOP / MENUS).
 
-local VERSION = "0.7.0"
+local VERSION = "0.7.1"
 local DEFAULTS = { countdown = 2.0, mode = "countdown", channel = { type = "SAY", sector = 1 }, whispers = {}, recent = {},
                    pos = "right" }
 -- The talk button, for the hints (Setup.lua, written by the app). No new locals: this file is near Lua's 200 limit.
@@ -98,6 +98,51 @@ do
   end
 end
 
+-- In a boss fight the game hides values from addons (who wrote a chat line, names, numbers): a hidden value can be
+-- handed on, but looking into it (find, compare, join) is a Lua error. Ask this first, before anything else.
+local function hidden(v) return issecretvalue ~= nil and issecretvalue(v) == true end
+
+-- An error of OURS must never reach the game's error handler: that handler runs as this addon's code (read in
+-- the game's source; the rest is not proven with a taint log). 2026-12-20: party chat in a boss fight, a hidden
+-- sender name in remember(), two Lua errors of ours, and three seconds later the game's own controller code
+-- failed with our name on it until a relog. So every way the game calls into this addon goes through here:
+-- the error is caught, written to our log with its stack, and that one call ends.
+local safe = {}
+safe.args = (function()                                   -- does this game's xpcall hand arguments on? (plain Lua 5.1: no)
+  local ok, ran, v = pcall(xpcall, function(x) return x end, function(e) return e end, 7)
+  return ok and ran == true and v == 7
+end)()
+function safe.trace(err)                                  -- at the place of the error: its stack
+  local ok, stack = pcall(debugstack, 3, 12, 4)           -- (1 = pcall, 2 = this function, 3 = where it went wrong)
+  return { err, ok and stack or "" }
+end
+function safe.fail(what, err, stack)
+  pcall(function()
+    if hidden(err) or hidden(stack) then err, stack = "(text hidden by the game in a fight)", nil end
+    note("LUA ERROR caught in " .. what .. ": " .. tostring(err)
+         .. (stack and stack ~= "" and " | " .. tostring(stack):sub(1, 900):gsub("\n", " / ") or ""))
+  end)
+end
+function safe.done(what, ok, ...)                         -- after pcall: the error itself comes back
+  if ok then return ... end
+  safe.fail(what, (...))
+end
+function safe.traced(what, ok, ...)                       -- after xpcall: what safe.trace made of it comes back
+  if ok then return ... end
+  local t = (...)
+  if not hidden(t) and type(t) == "table" then safe.fail(what, rawget(t, 1), rawget(t, 2)) else safe.fail(what, t) end
+end
+function safe.wrap(what, fn)
+  if type(fn) ~= "function" then return fn end            -- (nil takes a script off)
+  if safe.args then return function(...) return safe.traced(what, xpcall(fn, safe.trace, ...)) end end
+  return function(...) return safe.done(what, pcall(fn, ...)) end
+end
+function safe.script(frame, name, fn) frame:SetScript(name, safe.wrap(name, fn)) end
+function safe.hook(frame, name, fn) frame:HookScript(name, safe.wrap(name, fn)) end
+function safe.listen(name, fn) hooksecurefunc(name, safe.wrap("after " .. name, fn)) end
+function safe.after(seconds, fn) return C_Timer.After(seconds, safe.wrap("timer", fn)) end
+function safe.ticker(seconds, fn) return C_Timer.NewTicker(seconds, safe.wrap("ticker", fn)) end
+
 ------------------------------------------------------------------ channels and people
 -- Battleground chat is "INSTANCE_CHAT" (/i) on this client. ChatTypeInfo still lists the old "BATTLEGROUND" type,
 -- but SendChatMessage drops messages sent with it without an error, so INSTANCE_CHAT wins whenever it exists.
@@ -113,9 +158,13 @@ local function inGroup()
   return (IsInGroup and IsInGroup()) or (GetNumGroupMembers and GetNumGroupMembers() > 0) or UnitExists("party1")
 end
 
-local function short(name) return name and (Ambiguate and Ambiguate(name, "none") or name:gsub("%-.*", "")) end
+local function short(name)                     -- without the realm; nothing for a name the game hides
+  if hidden(name) or not name then return nil end
+  return Ambiguate and Ambiguate(name, "none") or (name:gsub("%-.*", ""))
+end
 
 local function remember(list, name)            -- newest first, no duplicates, no self
+  if hidden(name) then return end              -- (a boss fight hides who wrote a line: not ours to keep)
   if not (name and name:find("^bn:")) then name = short(name) end   -- "bn:BattleTag#1234" = a Battle.net friend
   if not name or name == "" or name == UnitName("player") then return end
   for i = #list, 1, -1 do if list[i] == name then table.remove(list, i) end end
@@ -150,7 +199,7 @@ local function friendsList()                           -- online first, then off
   local n = C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetNumFriends() or 0
   for i = 1, n do
     local info = C_FriendList.GetFriendInfoByIndex(i)
-    if info and info.name then
+    if info and not hidden(info.name) and info.name then
       local item = { short(info.name), { type = "WHISPER", target = short(info.name) }, not info.connected }
       table.insert(info.connected and online or offline, item)
     end
@@ -226,7 +275,8 @@ local function whisperList()
   if UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player")
      and UnitFactionGroup("target") == UnitFactionGroup("player") then
     target = GetUnitName("target", true)
-    table.insert(out, { short(target) .. "\n(target)", { type = "WHISPER", target = target } })
+    if hidden(target) or not target then target = nil    -- (a name the game hides can't be shown or whispered)
+    else table.insert(out, { short(target) .. "\n(target)", { type = "WHISPER", target = target } }) end
   end
   local targetKey, replyKey = whisperKey(target), whisperKey(DB.whisperFrom)
   if DB.whisperFrom and replyKey ~= targetKey then table.insert(out, whisperItem(DB.whisperFrom)) end
@@ -469,28 +519,28 @@ local function openBox()
   catcher:Show()
   catcher:SetFocus()
   note("catching letters (box opens with them)")
-  C_Timer.After(4, function()                          -- the tool never typed (or never said it finished)
+  safe.after(4, function()                          -- the tool never typed (or never said it finished)
     if catching and catchSerial == serial then adoptCatch("no end signal") end
   end)
 end
 
-catcher:SetScript("OnTextChanged", function(self)
+safe.script(catcher, "OnTextChanged", function(self)
   if not catching then return end
   catchSerial = catchSerial + 1
   local serial = catchSerial
-  C_Timer.After(1.2, function()                        -- normally F5/F6 come right after the last letter
+  safe.after(1.2, function()                        -- normally F5/F6 come right after the last letter
     if catching and catchSerial == serial then adoptCatch("quiet 1.2 s") end
   end)
 end)
-catcher:SetScript("OnEditFocusLost", function(self)
+safe.script(catcher, "OnEditFocusLost", function(self)
   if not catching or (WowVoiceRing and WowVoiceRing:IsShown()) then return end   -- (the ring took it: see openRing)
   catchSteals = catchSteals + 1
   if catchSteals <= 6 then self:SetFocus() end          -- a window took the focus: take it back (not forever)
 end)
-catcher:SetScript("OnEscapePressed", function()
+safe.script(catcher, "OnEscapePressed", function()
   if catching then catching = false; catcher:ClearFocus(); catcher:Hide(); note("catcher: Esc, dropped") end
 end)
-catcher:SetScript("OnEnterPressed", function() adoptCatch("Enter") end)
+safe.script(catcher, "OnEnterPressed", function() adoptCatch("Enter") end)
 
 -- Sending. WoW 12 blocks SendChatMessage from addon code during a fight (ADDON_ACTION_BLOCKED, 2026-12-07:
 -- six messages lost in Deadmines). Dictations made in a fight go the fight route (secure macro, below); a text
@@ -562,27 +612,27 @@ local function sendHeld()                              -- the fight is over (PLA
     table.insert(held, 1, h)
     return
   end
-  if held[1] then C_Timer.After(1.5, sendHeld) end      -- the next one (WoW throttles a burst of lines)
+  if held[1] then safe.after(1.5, sendHeld) end      -- the next one (WoW throttles a burst of lines)
 end
 
-box:SetScript("OnEnterPressed", function() sendBox("enter") end)
-box:SetScript("OnTextChanged", function(self)
+safe.script(box, "OnEnterPressed", function() sendBox("enter") end)
+safe.script(box, "OnTextChanged", function(self)
   local t = self:GetText() or ""
   if t:find("\n") then self:SetText((t:gsub("\n", " "))) return end   -- chat messages are one line
   fitBox()
 end)
-box:SetScript("OnEscapePressed", function() closeBox("esc") end)
+safe.script(box, "OnEscapePressed", function() closeBox("esc") end)
 -- The controller's buttons go to the game, not to text fields: while the box is open it takes them itself.
 -- A = send, B = discard; other buttons do nothing while the box is open (a few seconds).
 box:EnableGamePadButton(true)
-box:SetScript("OnGamePadButtonDown", function(_, button)
+safe.script(box, "OnGamePadButtonDown", function(_, button)
   note("pad " .. tostring(button) .. " in box" .. (corr and corr:IsShown() and " (correction)" or ""))
   if corr and corr:IsShown() then correctionKey(button) return end
   if button == "PAD1" then sendBox("A")
   elseif button == "PAD2" then closeBox("B") end
 end)
 
-bar:SetScript("OnUpdate", function()
+safe.script(bar, "OnUpdate", function()
   if barMode ~= "countdown" then return end
   local left = deadline - GetTime()
   if left <= 0 then left = 0 end                        -- the tool presses "send" right about now
@@ -645,7 +695,7 @@ local indTarget = indPill:CreateFontString(nil, "OVERLAY", "GameFontHighlight") 
 indTarget:SetPoint("CENTER")
 indTarget:SetShadowOffset(1, -1)
 local indSince, indWhat = 0, nil
-ind:SetScript("OnUpdate", function(self)
+safe.script(ind, "OnUpdate", function(self)
   local t = GetTime() - indSince
   if t > 20 then self:Hide() return end                -- never stays up by mistake
   indDot:SetAlpha(0.45 + 0.55 * math.abs(math.sin(t * 4)))
@@ -1357,7 +1407,7 @@ wheelSync.cam = (function()
     f:Hide()
     if not f.EnableGamePadStick then return nil end
     f:EnableGamePadStick(true)
-    f:SetScript("OnGamePadStick", function(_, stick, x, y)
+    safe.script(f, "OnGamePadStick", function(_, stick, x, y)
       local ok, err = pcall(heard, onBlocker, stick, x, y)
       if not ok then                                    -- a fault would come at every move of a stick: the sticks are
         cam.broken = true                               -- WoW's again, for good
@@ -1381,10 +1431,10 @@ wheelSync.cam = (function()
     note("camera hold: the listener hands the sticks on = " .. tostring(cam.passes))
   end
 
-  ring:HookScript("OnShow", function()
+  safe.hook(ring, "OnShow", function()
     cam.shown = GetTime()
     if not cam.watch then
-      cam.watch = C_Timer.NewTicker(1, function()
+      cam.watch = safe.ticker(1, function()
         if GetTime() - math.max(cam.shown, cam.aimed or 0, wheelSync.seen or 0) > LEFT_OPEN then
           note("wheel: left open for " .. LEFT_OPEN .. " s with no signal: closed")
           closeRing()
@@ -1398,19 +1448,19 @@ wheelSync.cam = (function()
       listener:Show()
     end
   end)
-  ring:HookScript("OnHide", function()
+  safe.hook(ring, "OnHide", function()
     if cam.watch then cam.watch:Cancel(); cam.watch = nil end
     if not cam.on then return end
     if (cam.right or 0) <= REST then return stop() end
     local mine = GetTime()                              -- the stick is still out: wait for its way back
     cam.closing = mine
-    C_Timer.After(1.5, function() if cam.closing == mine then stop() end end)
+    safe.after(1.5, function() if cam.closing == mine then stop() end end)
   end)
 
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("PLAYER_LOGIN")
   ev:RegisterEvent("PLAYER_REGEN_ENABLED")
-  ev:SetScript("OnEvent", function(_, event)
+  safe.script(ev, "OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" or cam.wait then setSwitch() end
   end)
   return cam
@@ -1475,8 +1525,9 @@ end
 
 ------------------------------------------------------------------ WoW's own chat sets the default too
 -- Whatever the player last sent (by voice or typed in WoW's chat) is "the selected destination".
-hooksecurefunc("SendChatMessage", function(_, chatType, _, target)
-  if not DB or not chatType or chatType == "BN_WHISPER" or not SECTOR[chatType] then return end
+safe.listen("SendChatMessage", function(_, chatType, _, target)
+  if not DB or hidden(chatType) or hidden(target) then return end
+  if not chatType or chatType == "BN_WHISPER" or not SECTOR[chatType] then return end
   local ch = { type = chatType, sector = SECTOR[chatType] }
   if chatType == "WHISPER" then
     ch.target = target and tostring(target)
@@ -1489,8 +1540,8 @@ hooksecurefunc("SendChatMessage", function(_, chatType, _, target)
   DB.channel = ch
 end)
 if BNSendWhisper then
-  hooksecurefunc("BNSendWhisper", function(id)
-    if not DB or not id then return end
+  safe.listen("BNSendWhisper", function(id)
+    if not DB or hidden(id) or not id then return end
     local acc = C_BattleNet and C_BattleNet.GetAccountInfoByID and C_BattleNet.GetAccountInfoByID(id)
     local label = acc and ((acc.accountName ~= "" and acc.accountName) or acc.battleTag) or "Battle.net"
     DB.channel = { type = "BN_WHISPER", target = id, label = (label:gsub("#%d+$", "")), sector = 4, sub = "Friends" }
@@ -1531,7 +1582,7 @@ SH.F9 = function()
   helloSeen = true
   if not ind:IsShown() then
     indicate("ready")
-    C_Timer.After(4, function() if indWhat == "ready" then indicate(nil) end end)
+    safe.after(4, function() if indWhat == "ready" then indicate(nil) end end)
   end
 end
 
@@ -1549,8 +1600,8 @@ local function focusedSignal(_, key)
   if IsShiftKeyDown() and IsControlKeyDown() then onSignal(CS, key, "box")
   elseif IsShiftKeyDown() then onSignal(SH, key, "box") end
 end
-box:SetScript("OnKeyDown", focusedSignal)
-catcher:SetScript("OnKeyDown", focusedSignal)         -- F5/F6/F7 arrive here while the catcher has the focus
+safe.script(box, "OnKeyDown", focusedSignal)
+safe.script(catcher, "OnKeyDown", focusedSignal)         -- F5/F6/F7 arrive here while the catcher has the focus
 
 ------------------------------------------------------------------ the fight route (2026-12-07)
 -- In a fight WoW 12 blocks SendChatMessage from addon code, but MACROS may still chat (Blizzard, 2026-03: during a
@@ -1612,7 +1663,7 @@ local echoWait
 local function expectEcho(text, where)
   local id = {}
   echoWait = { text = text, id = id }
-  C_Timer.After(3, function()
+  safe.after(3, function()
     if echoWait and echoWait.id == id then
       local unreadable = echoWait.unreadable
       echoWait = nil
@@ -1802,7 +1853,7 @@ local function makeSecure()
   ]], [[ control:RunAttribute("finish") ]])
 
   -- what our ordinary code does around those clicks (only showing and logging)
-  secBegin:HookScript("OnClick", function(self, button)
+  safe.hook(secBegin, "OnClick", function(self, button)
     if button == "drop" then
       if combatShown then closeBox("B (fight route)") end
     elseif self:GetAttribute("capturing") then
@@ -1813,12 +1864,12 @@ local function makeSecure()
     end
   end)
   local fightText = ""
-  secKey:HookScript("OnClick", function(self)
+  safe.hook(secKey, "OnClick", function(self)
     fightText = self:GetAttribute("text") or ""
     if combatShown then box:SetText(fightText) end
   end)
-  secSend:HookScript("PostClick", function()
-    C_Timer.After(0, function() resetFightRoute("still open after a send") end)   -- safety net (out of a fight)
+  safe.hook(secSend, "PostClick", function()
+    safe.after(0, function() resetFightRoute("still open after a send") end)   -- safety net (out of a fight)
     if not combatShown then return end
     local text = strtrim(fightText)
     fightText = ""
@@ -1835,7 +1886,7 @@ local function makeSecure()
   end)
   local RING_SIGNAL = { open = { CS, "F1" }, close = { CS, "F2" }, pick = { CS, "F3" } }
   for i = 1, 8 do RING_SIGNAL[tostring(i)] = { SH, "F" .. i } end
-  secRing:HookScript("OnClick", function(_, button)    -- after its secure code: our ordinary wheel
+  safe.hook(secRing, "OnClick", function(_, button)    -- after its secure code: our ordinary wheel
     local sig = RING_SIGNAL[button]
     if sig then onSignal(sig[1], sig[2], "binding") end
   end)
@@ -1845,7 +1896,7 @@ local function makeSecure()
     if not ok and not wheelSync.failed then wheelSync.failed = true; note("wheel copy failed: " .. tostring(err)) end
   end
   syncSecure()
-  C_Timer.NewTicker(1, syncSecure)                      -- keeps destination + wheel current until a fight starts
+  safe.ticker(1, syncSecure)                      -- keeps destination + wheel current until a fight starts
   note("fight route ready (" .. #TYPED .. " keys)")
 end
 
@@ -1860,7 +1911,7 @@ local function bindKeys()
     for key in pairs(map) do
       local name = "WowVoice" .. prefix:gsub("%-", "") .. key
       local b = _G[name] or CreateFrame("Button", name, UIParent)
-      b:SetScript("OnClick", function() onSignal(map, key, "binding") end)
+      safe.script(b, "OnClick", function() onSignal(map, key, "binding") end)
       local ringButton = secRing and (map == CS and ({ F1 = "open", F2 = "close", F3 = "pick" })[key]
                                       or map == SH and tonumber(key:sub(2)) and tonumber(key:sub(2)) <= 8 and key:sub(2))
       if map == CS and key == "F4" and secBegin then
@@ -1958,7 +2009,7 @@ end
 local function ctxTerms()
   local seen, out = {}, {}
   local function add(t)
-    if type(t) ~= "string" then return end
+    if hidden(t) or type(t) ~= "string" then return end
     t = strtrim((t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub(";", " ")))
     if #t >= 3 and #t <= 40 and not seen[t:lower()] then seen[t:lower()] = true; table.insert(out, t) end
   end
@@ -2110,12 +2161,12 @@ end
   end
 
   local function moving()                                  -- the two held inputs changed
-    dialog:SetScript("OnUpdate", (dpad or speed ~= 0) and tick or nil)
+    safe.script(dialog, "OnUpdate", (dpad or speed ~= 0) and tick or nil)
   end
 
   local function letGo()                                   -- the D-pad is up (or the focus is gone)
     dpad = nil
-    dialog:SetScript("OnGamePadButtonUp", nil)
+    safe.script(dialog, "OnGamePadButtonUp", nil)
     moving()
   end
 
@@ -2184,7 +2235,7 @@ end
   local function hold(step)                                -- scroll now, and on while the button stays down
     dpad, wait = step, REPEAT_START
     scrollBy(step)
-    dialog:SetScript("OnGamePadButtonUp", letGo)           -- (only while it is down: other let-gos are the game's)
+    safe.script(dialog, "OnGamePadButtonUp", letGo)           -- (only while it is down: other let-gos are the game's)
     moving()
   end
 
@@ -2220,7 +2271,7 @@ end
     dialog:EnableMouse(true)                               -- touches and clicks on it don't reach the game world
     if native then
       dialog:SetPortraitToAsset(MEDIA .. "icon_round")
-      if dialog.CloseButton then dialog.CloseButton:SetScript("OnClick", dismiss) end   -- (the game's own: HideUIPanel)
+      if dialog.CloseButton then safe.script(dialog.CloseButton, "OnClick", dismiss) end   -- (the game's own: HideUIPanel)
     end
     local made, bar = pcall(CreateFrame, "ScrollFrame", nil, dialog, native and "ScrollFrameTemplate" or nil)
     scroll = made and bar or CreateFrame("ScrollFrame", nil, dialog)   -- the template: with the game's scroll bar
@@ -2239,7 +2290,7 @@ end
     scroll:SetPoint("TOPLEFT", 20, -TOP_SPACE)
     scroll:SetWidth(TEXT_WIDTH)
     scroll:EnableMouseWheel(true)
-    scroll:SetScript("OnMouseWheel", function(_, delta) scrollBy(-delta * STEP) end)
+    safe.script(scroll, "OnMouseWheel", function(_, delta) scrollBy(-delta * STEP) end)
     page = CreateFrame("Frame", nil, scroll)
     page:SetSize(TEXT_WIDTH, 1)
     scroll:SetScrollChild(page)
@@ -2277,25 +2328,25 @@ end
     close:SetSize(130, 28)
     close:SetPoint("BOTTOM", 0, 26)
     close:SetText("Close")
-    close:SetScript("OnClick", dismiss)
+    safe.script(close, "OnClick", dismiss)
     if native and GamepadMode and GamepadMode.AddGamepadIconToButton and GamepadMode.SetGamepadIconShown then
       closeIcon = GamepadMode.AddGamepadIconToButton(close, "PAD1")   -- the A on it while focused, as on the game's popups
     end
-    dialog:HookScript("OnShow", listen)
-    dialog:HookScript("OnHide", function() focus(false); listen() end)
-    dialog:SetScript("OnGamePadButtonDown", function(self, button)
+    safe.hook(dialog, "OnShow", listen)
+    safe.hook(dialog, "OnHide", function() focus(false); listen() end)
+    safe.script(dialog, "OnGamePadButtonDown", function(self, button)
       local keep = press(button)
       if not InCombatLockdown() then self:SetPropagateKeyboardInput(not keep) end
       return not keep                                      -- (the game's own flyout also says "true" to hand a press on)
     end)
-    dialog:SetScript("OnGamePadStick", function(self, name, x, y)   -- "Camera" = the right one; walking stays the game's
+    safe.script(dialog, "OnGamePadStick", function(self, name, x, y)   -- "Camera" = the right one; walking stays the game's
       local keep = name == "Camera" and focused and stick(x or 0, y or 0) or false
       if not InCombatLockdown() then self:SetPropagateKeyboardInput(not keep) end
       return not keep
     end)
     dialog:EnableGamePadStick(false)                       -- (setting the handler turns it on)
     for _, f in ipairs({ WowVoiceBox or false, WowVoiceRing or false }) do
-      if f then f:HookScript("OnShow", listen); f:HookScript("OnHide", listen) end
+      if f then safe.hook(f, "OnShow", listen); safe.hook(f, "OnHide", listen) end
     end
   end
 
@@ -2410,7 +2461,7 @@ end
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("PLAYER_REGEN_DISABLED")
   ev:RegisterEvent("PLAYER_REGEN_ENABLED")
-  ev:SetScript("OnEvent", function(_, event)
+  safe.script(ev, "OnEvent", function(_, event)
     fighting = event == "PLAYER_REGEN_DISABLED"
     if fighting then
       if dialog then dialog:Hide() end                     -- (still wanted: it comes back after the fight)
@@ -2462,7 +2513,7 @@ end
 local firstHint = { friends = false, guild = false, quests = false }
 local hintEvents = CreateFrame("Frame")
 for _, ev in ipairs({ "FRIENDLIST_UPDATE", "GUILD_ROSTER_UPDATE", "QUEST_LOG_UPDATE" }) do hintEvents:RegisterEvent(ev) end
-hintEvents:SetScript("OnEvent", function(_, event)
+safe.script(hintEvents, "OnEvent", function(_, event)
   if event == "FRIENDLIST_UPDATE" then firstHint.friends = true
   elseif event == "GUILD_ROSTER_UPDATE" then firstHint.guild = true
   else firstHint.quests = true end
@@ -2472,7 +2523,7 @@ function firstHint.show(force)
   if not firstHint.armed or firstHint.done or (DB and DB.ctx) then return end
   if not force and not (firstHint.friends and (firstHint.guild or not IsInGuild()) and firstHint.quests) then return end
   firstHint.done = true
-  C_Timer.After(2, function()                          -- let the last updates settle
+  safe.after(2, function()                          -- let the last updates settle
     say("just learned about your game: your quests, friends, guild and bags. Reload once so voice typing "
         .. "knows those names: double-press " .. WowVoiceSetup.button .. ", then Commands > Refresh context.")
   end)
@@ -2491,7 +2542,7 @@ owner:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 pcall(owner.RegisterEvent, owner, "MACRO_ACTION_BLOCKED")        -- (the fight route sends as a macro)
 pcall(owner.RegisterEvent, owner, "MACRO_ACTION_FORBIDDEN")
 if DisplayInterfaceActionBlockedMessage then           -- WoW's "Interface action failed because of an AddOn"
-  hooksecurefunc("DisplayInterfaceActionBlockedMessage", function() note("WoW showed: interface action failed") end)
+  safe.listen("DisplayInterfaceActionBlockedMessage", function() note("WoW showed: interface action failed") end)
 end
 owner:RegisterEvent("PLAYER_REGEN_DISABLED")
 owner:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -2504,7 +2555,7 @@ for _, ev in ipairs({ "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER",
                       "CHAT_MSG_BATTLEGROUND_LEADER", "CHAT_MSG_CHANNEL", "CHAT_MSG_RAID_WARNING", "CHAT_MSG_OFFICER" }) do
   pcall(owner.RegisterEvent, owner, ev)            -- battleground chat fills Recent too (names differ per client)
 end
-owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
+safe.script(owner, "OnEvent", function(self, event, a1, a2, ...)
   if event:find("^CHAT_MSG_") then seeEcho(event, a1, a2) end      -- the fight route's own line coming back
   if event:find("_ACTION_BLOCKED$") or event:find("_ACTION_FORBIDDEN$") then
     if sending then sendBlocked = true end             -- our own SendChatMessage: sendNow() reports it
@@ -2533,7 +2584,7 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
     ctxSaved = {}
     for t in (DB.ctx or ""):gmatch("[^;]+") do ctxSaved[t:lower()] = true end
   elseif event == "PLAYER_LOGIN" then
-    C_Timer.After(8, function() afterUpdate(); sayMisfit() end)
+    safe.after(8, function() afterUpdate(); sayMisfit() end)
     bindKeys()
     requestFriends()
     layout()
@@ -2544,10 +2595,12 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
     if not DB.ctx then                                 -- first start: the app knows nothing of this game yet
       setOutdated("never saved")
       firstHint.armed = true                           -- shown once friends, guild and quests have loaded
-      C_Timer.After(20, function() firstHint.show(true) end)   -- at the latest
+      safe.after(20, function() firstHint.show(true) end)   -- at the latest
     end
   elseif not DB then
     return
+  elseif event:find("^CHAT_MSG_") and hidden(a2) then
+    return                                             -- (a boss fight hides who wrote a line: nobody to remember)
   elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
     remember(DB.whispers, a2)
     if event == "CHAT_MSG_WHISPER" and a2 and a2 ~= "" then
@@ -2556,6 +2609,7 @@ owner:SetScript("OnEvent", function(self, event, a1, a2, ...)
     end
   elseif event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then   -- in or out, like WoW
     local id = select(11, ...)                         -- arg13 = the friend's Battle.net account ID
+    if hidden(id) then return end
     local acc = id and C_BattleNet and C_BattleNet.GetAccountInfoByID and C_BattleNet.GetAccountInfoByID(id)
     if acc and acc.battleTag then remember(DB.whispers, "bn:" .. acc.battleTag) end
     if event == "CHAT_MSG_BN_WHISPER" and acc and acc.battleTag then DB.whisperFrom = "bn:" .. acc.battleTag end
@@ -2601,7 +2655,7 @@ end)
 SLASH_WOWVOICE1 = "/mydeck"
 SLASH_WOWVOICE2 = "/deckme"                            -- the old names keep working
 SLASH_WOWVOICE3 = "/wowvoice"
-SlashCmdList.WOWVOICE = function(msg)
+SlashCmdList.WOWVOICE = safe.wrap("/mydeck", function(msg)
   if msg == "ring" then openRing() return end
   local where = msg:match("^pos%s+(%a+)")
   if where == "left" or where == "center" or where == "right" then
@@ -2630,4 +2684,4 @@ SlashCmdList.WOWVOICE = function(msg)
   end
   say("v" .. VERSION .. " · last channel: " .. channelLabel(DB.channel) .. " · mode " .. DB.mode ..
       (DB.mode == "countdown" and (" " .. DB.countdown .. " s") or "") .. ".  /wowvoice ring · news · close · size N · pos left|center|right")
-end
+end)
